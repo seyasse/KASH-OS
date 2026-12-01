@@ -1,0 +1,231 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, shell, dialog, session, desktopCapturer, safeStorage } = require('electron');
+const path = require('path'), fs = require('fs'), http = require('http'), crypto = require('crypto');
+const { spawn } = require('child_process');
+const { scanAll } = require('./lib/scan');
+
+const INDEX = path.join(__dirname, 'site', 'index.html');
+let win = null;
+
+if (!app.requestSingleInstanceLock()) app.quit();
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+
+/* ---------- Stockage ---------- */
+const dataDir = () => app.getPath('userData');
+const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(path.join(dataDir(), f), 'utf8')); } catch { return d; } };
+const writeJson = (f, v) => { fs.mkdirSync(dataDir(), { recursive: true }); const p = path.join(dataDir(), f); fs.writeFileSync(p + '.tmp', JSON.stringify(v, null, 2)); fs.renameSync(p + '.tmp', p); };
+const send = (ch, ...a) => { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a); };
+const b64u = buf => Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+// Seule la page locale de l'application peut appeler ces fonctions.
+const on = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
+  if (!win || e.sender !== win.webContents || e.senderFrame !== e.sender.mainFrame) throw new Error('Accès refusé.');
+  return fn(...args);
+});
+
+/* ---------- Fenêtre ---------- */
+on('win:control', action => {
+  if (action === 'minimize') win.minimize();
+  else if (action === 'maximize') win.isMaximized() ? win.unmaximize() : win.maximize();
+  else if (action === 'close') win.close();
+});
+
+/* ---------- Bibliothèque ---------- */
+let library = null;
+const lib = () => library || (library = Object.assign({ games: [], hidden: [] }, readJson('library.json', {})));
+const saveLib = () => writeJson('library.json', library);
+const pub = g => ({ id: g.id, name: g.name, source: g.source, lastPlayed: g.lastPlayed || null });
+const byName = (a, b) => a.name.localeCompare(b.name, 'fr');
+
+on('library:get', () => lib().games.map(pub));
+on('library:scan', async () => {
+  const l = lib(), hidden = new Set(l.hidden), old = new Map(l.games.map(g => [g.id, g]));
+  const found = scanAll().filter(g => !hidden.has(g.id)).map(g => ({ ...g, lastPlayed: old.get(g.id)?.lastPlayed || null }));
+  l.games = [...found, ...l.games.filter(g => g.kind === 'manual')].sort(byName);
+  saveLib();
+  return l.games.map(pub);
+});
+on('library:add', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Ajouter un jeu', properties: ['openFile'], filters: [{ name: 'Programmes', extensions: ['exe', 'lnk', 'bat'] }] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const exe = r.filePaths[0], id = 'manual-' + crypto.createHash('sha1').update(exe.toLowerCase()).digest('hex').slice(0, 12), l = lib();
+  let g = l.games.find(x => x.id === id);
+  if (!g) { g = { id, name: path.basename(exe, path.extname(exe)), source: 'Autre', kind: 'manual', exe, lastPlayed: null }; l.games.push(g); l.games.sort(byName); saveLib(); }
+  return pub(g);
+});
+on('library:remove', id => {
+  const l = lib(), g = l.games.find(x => x.id === String(id));
+  if (!g) return;
+  l.games = l.games.filter(x => x !== g);
+  if (g.kind !== 'manual') l.hidden.push(g.id); // ne revient pas au prochain scan
+  saveLib();
+});
+on('library:launch', async id => {
+  const g = lib().games.find(x => x.id === String(id));
+  if (!g) throw new Error('Jeu introuvable.');
+  if (g.kind === 'steam' && /^\d+$/.test(g.ref)) await shell.openExternal('steam://rungameid/' + g.ref);
+  else if (g.kind === 'epic' && /^[\w.:%-]+$/.test(g.ref)) await shell.openExternal(`com.epicgames.launcher://apps/${encodeURIComponent(g.ref)}?action=launch&silent=true`);
+  else if (g.kind === 'roblox') await shell.openExternal('roblox://');
+  else if (g.kind === 'riot') {
+    if (!g.exe || !fs.existsSync(g.exe)) throw new Error('Riot Client introuvable : relance un scan.');
+    spawn(g.exe, ['--launch-product=' + g.ref, '--launch-patchline=live'], { detached: true, stdio: 'ignore' }).unref();
+  } else if (g.kind === 'manual') {
+    const err = await shell.openPath(g.exe);
+    if (err) throw new Error(err);
+  } else throw new Error('Type de jeu inconnu.');
+  g.lastPlayed = Date.now(); saveLib();
+});
+
+/* ---------- Réglages ---------- */
+const FPS = [30, 60, 120, 144, 240], RES = [720, 1080, 1440], QUAL = ['standard', 'high', 'ultra'];
+on('settings:get', () => readJson('settings.json', {}));
+on('settings:set', v => {
+  v = v && typeof v === 'object' ? v : {};
+  const s = readJson('settings.json', {});
+  if (QUAL.includes(v.quality)) s.quality = v.quality;
+  if (RES.includes(Number(v.resolution))) s.resolution = Number(v.resolution);
+  if (FPS.includes(Number(v.fps))) s.fps = Number(v.fps);
+  const txt = (k, re) => { if (typeof v[k] === 'string' && (v[k] === '' || re.test(v[k].trim()))) s[k] = v[k].trim(); };
+  txt('spotifyClientId', /^[a-f0-9]{32}$/i); txt('discordClientId', /^\d{17,20}$/);
+  txt('supabaseUrl', /^https:\/\/[^/\s]+\.supabase\.co$/i); txt('supabaseKey', /^[\w.-]{10,400}$/);
+  writeJson('settings.json', s);
+  return s;
+});
+
+/* ---------- Clips ---------- */
+const clipsDir = () => path.join(app.getPath('videos'), 'Kash OS Clips');
+const clipName = id => { const n = path.basename(String(id)); if (!/^clip-[\w-]+\.webm$/.test(n)) throw new Error('Clip invalide.'); return n; };
+let clip = null;
+on('clips:list', () => {
+  const meta = readJson('clips.json', {});
+  let files = []; try { files = fs.readdirSync(clipsDir()); } catch {}
+  return files.filter(f => /^clip-[\w-]+\.webm$/.test(f)).map(f => {
+    const st = fs.statSync(path.join(clipsDir(), f));
+    return { id: f, date: st.mtimeMs, size: st.size, seconds: meta[f] || 0 };
+  }).sort((a, b) => b.date - a.date);
+});
+on('clips:begin', () => {
+  if (clip) { try { clip.stream.destroy(); } catch {} }
+  fs.mkdirSync(clipsDir(), { recursive: true });
+  const name = 'clip-' + new Date().toISOString().replace(/[:.]/g, '-') + '.webm', file = path.join(clipsDir(), name);
+  clip = { name, file, start: Date.now(), stream: fs.createWriteStream(file) };
+  clip.stream.on('error', e => { if (clip) clip.error = e; });
+});
+on('clips:chunk', bytes => new Promise((resolve, reject) => {
+  if (!clip) return reject(new Error('Aucun enregistrement en cours.'));
+  if (clip.error) return reject(clip.error);
+  clip.stream.write(Buffer.from(bytes), e => e ? reject(e) : resolve());
+}));
+on('clips:finish', () => new Promise((resolve, reject) => {
+  const c = clip; clip = null;
+  if (!c) return reject(new Error('Aucun enregistrement en cours.'));
+  c.stream.end(() => {
+    if (c.error) return reject(c.error);
+    const seconds = Math.round((Date.now() - c.start) / 1000), st = fs.statSync(c.file), meta = readJson('clips.json', {});
+    meta[c.name] = seconds; writeJson('clips.json', meta);
+    resolve({ id: c.name, date: st.mtimeMs, size: st.size, seconds });
+  });
+}));
+on('clips:cancel', () => {
+  const c = clip; clip = null;
+  if (c) c.stream.end(() => { try { fs.unlinkSync(c.file); } catch {} });
+});
+on('clips:open', async id => shell.openPath(path.join(clipsDir(), clipName(id))));
+on('clips:folder', async () => { fs.mkdirSync(clipsDir(), { recursive: true }); const e = await shell.openPath(clipsDir()); if (e) throw new Error(e); });
+
+/* ---------- Spotify (OAuth PKCE, sans secret) ---------- */
+const SP_PORT = 48371, SP_REDIRECT = `http://127.0.0.1:${SP_PORT}/callback`;
+let spServer = null, spError = '';
+function spLoad() {
+  const raw = readJson('spotify.json', null);
+  try { if (raw?.enc && safeStorage.isEncryptionAvailable()) return JSON.parse(safeStorage.decryptString(Buffer.from(raw.enc, 'base64'))); } catch {}
+  return raw?.plain || null;
+}
+function spSave(t) {
+  if (!t) { try { fs.unlinkSync(path.join(dataDir(), 'spotify.json')); } catch {} return; }
+  writeJson('spotify.json', safeStorage.isEncryptionAvailable() ? { enc: safeStorage.encryptString(JSON.stringify(t)).toString('base64') } : { plain: t });
+}
+const spClientId = () => String(readJson('settings.json', {}).spotifyClientId || '');
+async function spToken(params) {
+  const r = await fetch('https://accounts.spotify.com/api/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: spClientId(), ...params }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { if (d.error === 'invalid_grant') spSave(null); throw new Error('Spotify : ' + (d.error_description || d.error || r.status)); }
+  const old = spLoad() || {};
+  spSave({ access: d.access_token, refresh: d.refresh_token || old.refresh, expires: Date.now() + d.expires_in * 1000 });
+}
+on('spotify:connect', async () => {
+  if (!/^[a-f0-9]{32}$/i.test(spClientId())) throw new Error('Ajoute ton Spotify Client ID dans Paramètres, puis enregistre.');
+  if (spServer) { spServer.close(); spServer = null; }
+  const verifier = b64u(crypto.randomBytes(48)), challenge = b64u(crypto.createHash('sha256').update(verifier).digest()), state = b64u(crypto.randomBytes(16));
+  const srv = http.createServer(async (req, res) => {
+    const u = new URL(req.url, SP_REDIRECT);
+    if (u.pathname !== '/callback') { res.writeHead(404).end(); return; }
+    const code = u.searchParams.get('state') === state ? u.searchParams.get('code') : null;
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(`<meta charset="utf-8"><title>KASH OS</title><body style="font-family:sans-serif;background:#12081c;color:#fff;text-align:center;padding-top:20vh"><h2>${code ? 'Spotify est connecté ✦' : 'Connexion refusée'}</h2><p>Tu peux fermer cet onglet et revenir sur KASH OS.</p>`);
+    srv.close(); if (spServer === srv) spServer = null;
+    if (code) { spError = ''; try { await spToken({ grant_type: 'authorization_code', code, redirect_uri: SP_REDIRECT, code_verifier: verifier }); } catch (e) { spError = e.message; } }
+    else spError = 'Autorisation refusée.';
+    send('spotify:changed');
+  });
+  await new Promise((resolve, reject) => {
+    srv.once('error', e => reject(new Error(e.code === 'EADDRINUSE' ? 'Le port 48371 est déjà utilisé : ferme l’autre connexion Spotify en cours.' : e.message)));
+    srv.listen(SP_PORT, '127.0.0.1', resolve);
+  });
+  spServer = srv;
+  setTimeout(() => { if (spServer === srv) { srv.close(); spServer = null; } }, 180000).unref();
+  await shell.openExternal('https://accounts.spotify.com/authorize?' + new URLSearchParams({ response_type: 'code', client_id: spClientId(), scope: 'user-read-currently-playing', redirect_uri: SP_REDIRECT, state, code_challenge_method: 'S256', code_challenge: challenge }));
+});
+on('spotify:disconnect', () => { spSave(null); spError = ''; send('spotify:changed'); });
+on('spotify:current', async () => {
+  let t = spLoad();
+  if (!t) return spError ? { connected: false, error: spError } : { connected: false };
+  try {
+    if (t.expires - 60000 < Date.now()) { await spToken({ grant_type: 'refresh_token', refresh_token: t.refresh }); t = spLoad(); }
+    const r = await fetch('https://api.spotify.com/v1/me/player/currently-playing', { headers: { Authorization: 'Bearer ' + t.access } });
+    if (r.status === 204) return { connected: true };
+    if (r.status === 403) return { connected: true, error: 'Accès refusé : ajoute ce compte dans « User Management » de ton app Spotify.' };
+    if (!r.ok) return { connected: true, error: 'Spotify indisponible (' + r.status + ')' };
+    const d = await r.json();
+    return { connected: true, playing: d.is_playing, title: d.item?.name, artist: d.item?.artists?.map(a => a.name).join(', ') || d.item?.show?.name, image: d.item?.album?.images?.at(-1)?.url };
+  } catch (e) { return { connected: !!spLoad(), error: e.message }; }
+});
+
+/* ---------- Liens externes ---------- */
+on('ext:open', async service => {
+  if (service === 'spotify') return shell.openExternal('spotify:').catch(() => shell.openExternal('https://open.spotify.com/'));
+  if (service === 'discordapp') return shell.openExternal('discord://');
+  if (service === 'discord') return shell.openExternal('https://discord.com/app');
+  throw new Error('Service inconnu.');
+});
+
+/* ---------- Démarrage ---------- */
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1320, height: 840, minWidth: 960, minHeight: 620, frame: false, show: false, title: 'KASH OS',
+    backgroundColor: '#090b1b', icon: path.join(__dirname, 'build', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false }
+  });
+  win.once('ready-to-show', () => win.show());
+  win.on('maximize', () => send('win:max', true));
+  win.on('unmaximize', () => send('win:max', false));
+  win.on('closed', () => { win = null; });
+  const web = win.webContents;
+  web.setWindowOpenHandler(({ url }) => { if (/^https:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  web.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) { e.preventDefault(); if (/^https:\/\//i.test(url)) shell.openExternal(url); } });
+  win.loadFile(INDEX);
+}
+
+app.whenReady().then(() => {
+  // Capture d'écran : écran principal + son du système, sans fenêtre de choix.
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    desktopCapturer.getSources({ types: ['screen'] }).then(sources => {
+      if (!sources[0]) return callback({});
+      callback(request.audioRequested ? { video: sources[0], audio: 'loopback' } : { video: sources[0] });
+    }).catch(() => callback({}));
+  });
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'display-capture'));
+  createWindow();
+  app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
+});
+app.on('window-all-closed', () => app.quit());

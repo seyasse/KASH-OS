@@ -1,0 +1,27 @@
+{
+  "name": "kash-os",
+  "productName": "KASH OS",
+  "version": "0.9.0",
+  "description": "KASH OS — Game Hub",
+  "main": "main.js",
+  "author": "seyasse",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "fr.kashos.app",
+    "productName": "KASH OS",
+    "files": ["main.js", "preload.js", "lib/**/*", "site/**/*", "build/icon.png"],
+    "directories": { "buildResources": "build" },
+    "artifactName": "KASH-OS-${version}-x64.${ext}",
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "build/icon.png" },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "perMachine": false }
+  }
+}
