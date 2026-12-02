@@ -4,7 +4,8 @@ window.KASH_OS_CONFIG = {
   supabaseUrl: "https://truadwwzfsdvmgwbqcga.supabase.co",      // https://ton-projet.supabase.co  (obligatoire pour amis + chat)
   supabaseKey: "sb_publishable_GWiPLgB1Ec3u8osAm3jqyg_COgooT1g",      // clé "Publishable" : sb_publishable_...
   spotifyClientId: "",  // facultatif : morceau en cours
-  discordClientId: ""   // facultatif : bouton "Lier mon Discord"
+  discordClientId: "",  // facultatif : bouton "Lier mon Discord"
+  twitchClientId: ""    // facultatif : bouton "Connexion Twitch"
 };
 
 // Après avoir publié l'installateur dans une release GitHub,
@@ -12,7 +13,7 @@ window.KASH_OS_CONFIG = {
 // Exemple d'assetUrl :
 // https://github.com/TON-PSEUDO/KASH-OS/releases/download/v0.8.0/KASH-OS-0.8.0-x64.exe
 window.KASH_OS_RELEASE = {
-  version: "0.9.0",
-  assetUrl: "https://github.com/seyasse/KASH-OS/releases/download/v0.9.0/KASH-OS-0.9.0-x64.exe",
+  version: "0.10.0",
+  assetUrl: "https://github.com/seyasse/KASH-OS/releases/download/v0.10.0/KASH-OS-0.10.0-x64.exe",
   releaseUrl: "https://github.com/seyasse/KASH-OS/releases"
 };

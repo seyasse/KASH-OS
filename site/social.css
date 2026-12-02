@@ -52,3 +52,17 @@
 .download-hero .download-girl img{height:100%;width:auto;display:block;filter:drop-shadow(0 10px 28px #18052c99)}
 @media(max-width:900px){.download-hero .download-girl{height:80%;opacity:.35;right:-2%}}
 @media(max-width:600px){.download-hero .download-girl{height:70%;opacity:.25}}
+/* v0.10 : photos de profil, pochettes, aide à la liaison */
+.st-avatar.has-photo{background:#1b1e36;overflow:visible}.st-avatar img{width:100%;height:100%;border-radius:inherit;object-fit:cover;display:block}
+.avatar img{width:100%;height:100%;object-fit:cover;border-radius:inherit}.avatar{overflow:hidden}
+.photo-row{display:flex;gap:14px;align-items:center}.photo-buttons{display:flex;gap:8px;flex-wrap:wrap}
+.photo-preview{width:64px;height:64px;border-radius:16px;display:grid;place-items:center;flex:none;overflow:hidden;background:linear-gradient(140deg,#a56bd8,#e0609f);font:800 20px 'Outfit',sans-serif;color:#fff}.photo-preview img{width:100%;height:100%;object-fit:cover}
+.cover-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0}
+.cover.has-img:before,.cover.has-img:after,.cover.has-img .cover-art,.cover.has-img .cover-figurine{display:none}
+
+
+.cover.has-img .cover-badge{background:#0b0d1ecc}
+.cover-icon{position:relative;z-index:1;width:72px;height:72px;object-fit:contain;image-rendering:auto;filter:drop-shadow(0 10px 20px #0009)}
+.cover.has-icon .cover-art{position:absolute;bottom:10px;left:12px;right:12px;font-size:15px;letter-spacing:0;transform:none;text-align:left;opacity:.85}
+.card-more[data-cover],.card-more[data-cover-reset]{font-size:13px}
+.link-help{font-size:11px;line-height:1.4;color:#9aa1c2}.link-help a{color:#9ad8ff}

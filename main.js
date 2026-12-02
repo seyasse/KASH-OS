@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, dialog, session, desktopCapturer, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, session, desktopCapturer, safeStorage, globalShortcut, nativeImage } = require('electron');
 const path = require('path'), fs = require('fs'), http = require('http'), crypto = require('crypto');
 const { spawn } = require('child_process');
 const { scanAll } = require('./lib/scan');
@@ -34,13 +34,27 @@ on('win:control', action => {
 let library = null;
 const lib = () => library || (library = Object.assign({ games: [], hidden: [] }, readJson('library.json', {})));
 const saveLib = () => writeJson('library.json', library);
-const pub = g => ({ id: g.id, name: g.name, source: g.source, lastPlayed: g.lastPlayed || null });
+const steamUrl = (id, host) => `https://${host}.steamstatic.com/steam/apps/${id}/header.jpg`;
+const pub = g => ({
+  id: g.id, name: g.name, source: g.source, lastPlayed: g.lastPlayed || null,
+  cover: g.customCover || g.cover || (g.kind === 'steam' && /^\d+$/.test(g.ref) ? steamUrl(g.ref, 'cdn.cloudflare') : null),
+  cover2: g.customCover ? null : g.cover2 || (g.kind === 'steam' && /^\d+$/.test(g.ref) ? steamUrl(g.ref, 'cdn.akamai') : null),
+  icon: g.icon || null, custom: !!g.customCover
+});
+async function iconFor(exe) {
+  try { if (!exe) return null; const img = await app.getFileIcon(exe, { size: 'large' }); return img.isEmpty() ? null : img.toDataURL(); } catch { return null; }
+}
 const byName = (a, b) => a.name.localeCompare(b.name, 'fr');
 
 on('library:get', () => lib().games.map(pub));
 on('library:scan', async () => {
   const l = lib(), hidden = new Set(l.hidden), old = new Map(l.games.map(g => [g.id, g]));
-  const found = scanAll().filter(g => !hidden.has(g.id)).map(g => ({ ...g, lastPlayed: old.get(g.id)?.lastPlayed || null }));
+  const found = scanAll().filter(g => !hidden.has(g.id));
+  for (const g of found) {
+    const o = old.get(g.id);
+    g.lastPlayed = o?.lastPlayed || null; g.customCover = o?.customCover;
+    g.icon = g.kind !== 'steam' ? (await iconFor(g.iconExe)) || o?.icon || null : undefined;
+  }
   l.games = [...found, ...l.games.filter(g => g.kind === 'manual')].sort(byName);
   saveLib();
   return l.games.map(pub);
@@ -50,7 +64,7 @@ on('library:add', async () => {
   if (r.canceled || !r.filePaths[0]) return null;
   const exe = r.filePaths[0], id = 'manual-' + crypto.createHash('sha1').update(exe.toLowerCase()).digest('hex').slice(0, 12), l = lib();
   let g = l.games.find(x => x.id === id);
-  if (!g) { g = { id, name: path.basename(exe, path.extname(exe)), source: 'Autre', kind: 'manual', exe, lastPlayed: null }; l.games.push(g); l.games.sort(byName); saveLib(); }
+  if (!g) { g = { id, name: path.basename(exe, path.extname(exe)), source: 'Autre', kind: 'manual', exe, lastPlayed: null, icon: await iconFor(exe) }; l.games.push(g); l.games.sort(byName); saveLib(); }
   return pub(g);
 });
 on('library:remove', id => {
@@ -59,6 +73,23 @@ on('library:remove', id => {
   l.games = l.games.filter(x => x !== g);
   if (g.kind !== 'manual') l.hidden.push(g.id); // ne revient pas au prochain scan
   saveLib();
+});
+on('library:cover', async (id, reset) => {
+  const g = lib().games.find(x => x.id === String(id));
+  if (!g) throw new Error('Jeu introuvable.');
+  if (reset) { delete g.customCover; saveLib(); return pub(g); }
+  const r = await dialog.showOpenDialog(win, { title: 'Choisir une image pour ce jeu', properties: ['openFile'], filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  let img = nativeImage.createFromPath(r.filePaths[0]);
+  if (img.isEmpty()) throw new Error('Image illisible.');
+  const { width: w, height: h } = img.getSize(), ratio = 1.27;
+  let cw = w, ch = Math.round(w / ratio);
+  if (ch > h) { ch = h; cw = Math.round(h * ratio); }
+  img = img.crop({ x: Math.floor((w - cw) / 2), y: Math.floor((h - ch) / 2), width: cw, height: ch });
+  if (cw > 460) img = img.resize({ width: 460, quality: 'better' });
+  g.customCover = 'data:image/jpeg;base64,' + img.toJPEG(85).toString('base64');
+  saveLib();
+  return pub(g);
 });
 on('library:launch', async id => {
   const g = lib().games.find(x => x.id === String(id));
@@ -77,6 +108,17 @@ on('library:launch', async id => {
 });
 
 /* ---------- Réglages ---------- */
+const HOTKEYS = ['F8', 'F9', 'F10', 'Ctrl+Shift+R', 'Ctrl+Alt+R', 'Alt+F9', 'none'];
+function applyHotkey(accel) {
+  globalShortcut.unregisterAll();
+  if (!accel || accel === 'none') return true;
+  try {
+    return globalShortcut.register(accel.replace(/^Ctrl/, 'CommandOrControl'), () => {
+      // Le « true » simule un geste de l'utilisateur : nécessaire pour lancer la capture d'écran.
+      if (win && !win.isDestroyed()) win.webContents.executeJavaScript('window.__kashHotkey && window.__kashHotkey()', true).catch(() => {});
+    });
+  } catch { return false; }
+}
 const FPS = [30, 60, 120, 144, 240], RES = [720, 1080, 1440], QUAL = ['standard', 'high', 'ultra'];
 on('settings:get', () => readJson('settings.json', {}));
 on('settings:set', v => {
@@ -86,10 +128,11 @@ on('settings:set', v => {
   if (RES.includes(Number(v.resolution))) s.resolution = Number(v.resolution);
   if (FPS.includes(Number(v.fps))) s.fps = Number(v.fps);
   const txt = (k, re) => { if (typeof v[k] === 'string' && (v[k] === '' || re.test(v[k].trim()))) s[k] = v[k].trim(); };
+  if (HOTKEYS.includes(v.clipHotkey)) s.clipHotkey = v.clipHotkey;
   txt('spotifyClientId', /^[a-f0-9]{32}$/i); txt('discordClientId', /^\d{17,20}$/);
   txt('supabaseUrl', /^https:\/\/[^/\s]+\.supabase\.co$/i); txt('supabaseKey', /^[\w.-]{10,400}$/);
   writeJson('settings.json', s);
-  return s;
+  return { ...s, hotkeyOk: applyHotkey(s.clipHotkey === undefined ? 'F9' : s.clipHotkey) };
 });
 
 /* ---------- Clips ---------- */
@@ -145,16 +188,18 @@ function spSave(t) {
   if (!t) { try { fs.unlinkSync(path.join(dataDir(), 'spotify.json')); } catch {} return; }
   writeJson('spotify.json', safeStorage.isEncryptionAvailable() ? { enc: safeStorage.encryptString(JSON.stringify(t)).toString('base64') } : { plain: t });
 }
-const spClientId = () => String(readJson('settings.json', {}).spotifyClientId || '');
+let spPending = '';
+const spClientId = () => spPending || spLoad()?.client || String(readJson('settings.json', {}).spotifyClientId || '');
 async function spToken(params) {
   const r = await fetch('https://accounts.spotify.com/api/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: spClientId(), ...params }) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { if (d.error === 'invalid_grant') spSave(null); throw new Error('Spotify : ' + (d.error_description || d.error || r.status)); }
   const old = spLoad() || {};
-  spSave({ access: d.access_token, refresh: d.refresh_token || old.refresh, expires: Date.now() + d.expires_in * 1000 });
+  spSave({ access: d.access_token, refresh: d.refresh_token || old.refresh, expires: Date.now() + d.expires_in * 1000, client: spClientId() });
 }
-on('spotify:connect', async () => {
-  if (!/^[a-f0-9]{32}$/i.test(spClientId())) throw new Error('Ajoute ton Spotify Client ID dans Paramètres, puis enregistre.');
+on('spotify:connect', async clientId => {
+  spPending = /^[a-f0-9]{32}$/i.test(String(clientId || '')) ? String(clientId) : '';
+  if (!/^[a-f0-9]{32}$/i.test(spClientId())) throw new Error('Spotify n’est pas encore activé sur ce site : lie ton profil Spotify dans « Mes comptes liés ».');
   if (spServer) { spServer.close(); spServer = null; }
   const verifier = b64u(crypto.randomBytes(48)), challenge = b64u(crypto.createHash('sha256').update(verifier).digest()), state = b64u(crypto.randomBytes(16));
   const srv = http.createServer(async (req, res) => {
@@ -166,6 +211,7 @@ on('spotify:connect', async () => {
     srv.close(); if (spServer === srv) spServer = null;
     if (code) { spError = ''; try { await spToken({ grant_type: 'authorization_code', code, redirect_uri: SP_REDIRECT, code_verifier: verifier }); } catch (e) { spError = e.message; } }
     else spError = 'Autorisation refusée.';
+    spPending = '';
     send('spotify:changed');
   });
   await new Promise((resolve, reject) => {
@@ -226,6 +272,9 @@ app.whenReady().then(() => {
   });
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'display-capture'));
   createWindow();
+  const hk = readJson('settings.json', {}).clipHotkey;
+  applyHotkey(hk === undefined ? 'F9' : hk);
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
+app.on('will-quit', () => globalShortcut.unregisterAll());
 app.on('window-all-closed', () => app.quit());

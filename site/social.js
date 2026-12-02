@@ -7,7 +7,7 @@ const store={
   set(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch{}},
   del(k){try{localStorage.removeItem(k);}catch{}}
 };
-const social={me:null,friends:[],requests:[],blocked:[],tabs:[],active:null,msgs:{},seen:{},lastIn:null,
+const social={av:store.get('kashos-avatars',{}),avBusy:false,me:null,friends:[],requests:[],blocked:[],tabs:[],active:null,msgs:{},seen:{},lastIn:null,
   dock:false,idle:false,lastInput:Date.now(),lastTyped:0,busy:false,again:false,timer:null,error:'',filter:'',
   prefs:{sound:true,notify:false,share:false,game:'',...store.get('kashos-social-prefs',{})}};
 const PRESENCE={online:'En ligne',away:'Absent',busy:'Occupé',invisible:'Invisible',offline:'Hors ligne'};
@@ -88,6 +88,7 @@ async function sync(){
     if(state.session?.user?.id!==uid)return;
     if(social.pendingStatus&&data.me.status===social.pendingStatus)social.pendingStatus=null;
     notifyNew(data);
+    setTimeout(()=>fetchAvatars(data),0);
     Object.assign(social,{me:data.me,friends:data.friends,requests:data.requests,blocked:data.blocked,error:''});
     for(const id of [...social.tabs])if(!social.friends.some(f=>f.id===id))closeTab(id,false);
     if(data.chat&&social.tabs.includes(data.chat)){
@@ -116,11 +117,11 @@ function beep(){try{audio=audio||new AudioContext();const o=audio.createOscillat
 
 /* ---------- Affichage ---------- */
 const hue=s=>{let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))%360;return h;};
-const avatar=(name,presence)=>`<span class="st-avatar ${presence?'is-'+presence:''}" style="--h:${hue(name)}">${escapeHtml(name.slice(0,2).toUpperCase())}<i></i></span>`;
+const avatar=(name,presence,id)=>{const p=id&&social.av[id]?.d;return `<span class="st-avatar ${presence?'is-'+presence:''} ${p?'has-photo':''}" style="--h:${hue(name)}">${p?`<img src="${escapeHtml(p)}" alt="">`:escapeHtml(name.slice(0,2).toUpperCase())}<i></i></span>`;};
 const activityText=f=>f.activity?.game?'Joue à '+f.activity.game:f.activity?.music?'♫ '+f.activity.music:PRESENCE[f.presence];
 // Ne remplace le HTML que s'il a changé : évite les clignotements à chaque synchronisation.
 function paint(el,html){if(el&&el._html!==html){el._html=html;el.innerHTML=html;return true;}return false;}
-function friendRow(f){return `<button type="button" class="st-friend ${f.id===social.active?'selected':''} ${f.activity?.game?'playing':f.presence}" data-chat="${f.id}">${avatar(f.nickname,f.presence)}<span class="st-friend-text"><b>${escapeHtml(f.nickname)}</b><small>${f.typing?'écrit…':escapeHtml(activityText(f))}</small></span>${f.unread?`<em class="st-unread">${f.unread>99?'99+':f.unread}</em>`:''}</button>`;}
+function friendRow(f){return `<button type="button" class="st-friend ${f.id===social.active?'selected':''} ${f.activity?.game?'playing':f.presence}" data-chat="${f.id}">${avatar(f.nickname,f.presence,f.id)}<span class="st-friend-text"><b>${escapeHtml(f.nickname)}</b><small>${f.typing?'écrit…':escapeHtml(activityText(f))}</small></span>${f.unread?`<em class="st-unread">${f.unread>99?'99+':f.unread}</em>`:''}</button>`;}
 function groupsHtml(){
   const q=social.filter.toLowerCase(),all=social.friends.filter(f=>f.nickname.toLowerCase().includes(q));
   const playing=all.filter(f=>f.presence!=='offline'&&f.activity?.game);
@@ -128,6 +129,16 @@ function groupsHtml(){
   if(!social.friends.length)return '<p class="nothing-here">Aucun ami pour le moment. Envoie ton code ami à tes potes !</p>';
   return groups.filter(g=>g[1].length).map(([n,l])=>`<div class="st-group">${n} <span>${l.length}</span></div>${l.map(friendRow).join('')}`).join('')||'<p class="nothing-here">Aucun ami trouvé.</p>';
 }
+async function fetchAvatars(data){
+  const cand=[[data.me.id,data.me.av],...data.friends.map(f=>[f.id,f.av])],want=[];let dirty=false;
+  for(const [id,v] of cand){const c=social.av[id];if(v>0&&(!c||c.v<v))want.push(id);else if(!v&&c){delete social.av[id];dirty=true;}}
+  if(dirty)store.set('kashos-avatars',social.av);
+  if(!want.length||social.avBusy)return;social.avBusy=true;
+  try{const got=await rpc('kos_get_avatars',{p_ids:want.slice(0,100)}),ver=Object.fromEntries(cand);
+    for(const id of want)social.av[id]={v:got[id]?.v??ver[id],d:got[id]?.d||null};
+    store.set('kashos-avatars',social.av);renderSocial();}catch{}finally{social.avBusy=false;}
+}
+function sidebarAvatar(){const p=state.session&&social.me&&social.av[social.me.id]?.d,el=$('#profile-button .avatar');if(el)paint(el,p?`<img src="${escapeHtml(p)}" alt="">`:'<span>✦</span>');}
 function renderSocial(){
   const ready=configured(),on=!!state.session;
   $('#auth-setup').classList.toggle('hidden',ready);$('#auth-panel').classList.toggle('hidden',on);$('#social-panel').classList.toggle('hidden',!on);
@@ -138,8 +149,9 @@ function renderSocial(){
   $('#stat-friends').textContent=social.friends.length;
   for(const el of [$('#friends-badge'),$('#dock-badge')]){el.textContent=total;el.classList.toggle('hidden',!total);}
   document.title=(unread?`(${unread}) `:'')+'KASH OS — Game Hub';
+  sidebarAvatar();
   if(!on)return;
-  paint($('#me-avatar'),avatar(me?.nickname||'??',shown==='invisible'?'offline':shown));
+  paint($('#me-avatar'),avatar(me?.nickname||'??',shown==='invisible'?'offline':shown,me?.id));
   $('#social-username').textContent=me?.nickname||'Chargement…';
   $('#social-email').textContent=state.session.user?.email||'';
   $('#friend-code').textContent=me?'#'+me.friend_code:'—';
@@ -159,7 +171,7 @@ function messagesHtml(list,f){
     if(label!==day){out+=`<div class="st-day"><span>${label}</span></div>`;day=label;prev=null;}
     const mine=m.sender===me,name=mine?social.me.nickname:f.nickname;
     if(!prev||prev.sender!==m.sender||d-new Date(prev.created_at)>300000)
-      out+=`<div class="st-author ${mine?'mine':''}">${avatar(name)}<b>${escapeHtml(name)}</b><time>${d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})}</time></div>`;
+      out+=`<div class="st-author ${mine?'mine':''}">${avatar(name,null,mine?me:f.id)}<b>${escapeHtml(name)}</b><time>${d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})}</time></div>`;
     out+=`<div class="st-line">${linkify(m.body)}</div>`;prev=m;
   }
   const last=list[list.length-1];
@@ -171,7 +183,7 @@ function renderChat(){
   paint($('#chat-tabs'),social.tabs.map(id=>{const t=social.friends.find(x=>x.id===id);return t?`<div class="st-tab ${id===social.active?'active':''}"><button type="button" data-chat="${id}"><i class="dot is-${t.presence}"></i>${escapeHtml(t.nickname)}${t.unread?` <em class="st-unread">${t.unread}</em>`:''}</button><button type="button" data-close="${id}" aria-label="Fermer la discussion">×</button></div>`:'';}).join(''));
   $('#chat-title').textContent=f?.nickname||'Choisis un ami';
   $('#chat-sub').textContent=f?activityText(f):'Messagerie Kash OS';
-  paint($('#chat-head-avatar'),f?avatar(f.nickname,f.presence):'<span class="chat-head-avatar">✦</span>');
+  paint($('#chat-head-avatar'),f?avatar(f.nickname,f.presence,f.id):'<span class="chat-head-avatar">✦</span>');
   $('#chat-actions').classList.toggle('hidden',!f);
   const input=$('#chat-input');input.disabled=$('#chat-send').disabled=$('#emoji-toggle').disabled=!f;
   $('#typing-line').textContent=f?.typing?f.nickname+' est en train d’écrire…':'';
@@ -208,20 +220,21 @@ async function sendMessage(){
   finally{social.sending=false;}
 }
 function showProfile(p){
-  $('#card-body').innerHTML=`<div class="st-card-head">${avatar(p.nickname,p.presence)}<div><h3>${escapeHtml(p.nickname)}</h3><small>${escapeHtml(activityText(p))}</small></div></div>${p.bio?`<p>${escapeHtml(p.bio)}</p>`:''}<div class="st-links">${linkChips(p.links)}</div>`;
+  $('#card-body').innerHTML=`<div class="st-card-head">${avatar(p.nickname,p.presence,p.id)}<div><h3>${escapeHtml(p.nickname)}</h3><small>${escapeHtml(activityText(p))}</small></div></div>${p.bio?`<p>${escapeHtml(p.bio)}</p>`:''}<div class="st-links">${linkChips(p.links)}</div>`;
   $('#card-overlay').classList.remove('hidden');
 }
 
 /* ---------- Comptes liés ---------- */
 const SERVICES={
-  spotify:{name:'Spotify',icon:'♫',color:'#1ed760',hint:'Lien de ton profil (https://open.spotify.com/user/…)',re:/^https:\/\/open\.spotify\.com\/(intl-[a-z]+\/)?user\/[^\s<>"']+$/},
-  discord:{name:'Discord',icon:'◉',color:'#7b83ff',hint:'Ton nom d’utilisateur Discord',re:/^[A-Za-z0-9_.]{2,32}(#\d{4})?$/},
-  steam:{name:'Steam',icon:'♨',color:'#66c0f4',hint:'https://steamcommunity.com/id/ton-pseudo',re:/^https:\/\/steamcommunity\.com\/(id|profiles)\/[A-Za-z0-9_-]+\/?$/},
-  epic:{name:'Epic Games',icon:'✦',color:'#d5d9e8',hint:'Ton pseudo Epic',re:/^[^<>]{3,32}$/},
-  riot:{name:'Riot Games',icon:'⬡',color:'#ff5667',hint:'Pseudo#TAG',re:/^[^<>#]{3,16}#[^<>#\s]{3,5}$/},
-  roblox:{name:'Roblox',icon:'◇',color:'#ffb35c',hint:'Ton nom d’utilisateur Roblox',re:/^[A-Za-z0-9_]{3,20}$/},
-  twitch:{name:'Twitch',icon:'▣',color:'#b58cff',hint:'Nom de ta chaîne',re:/^[A-Za-z0-9_]{3,25}$/,url:v=>'https://www.twitch.tv/'+v},
-  youtube:{name:'YouTube',icon:'▶',color:'#ff6b6b',hint:'@ta-chaine',re:/^@[^\s<>/?#]{3,30}$/,url:v=>'https://www.youtube.com/'+encodeURI(v)}
+  spotify:{name:'Spotify',icon:'♫',color:'#1ed760',open:'https://open.spotify.com/',help:'Ouvre Spotify > ton profil > ⋯ > Partager > Copier le lien.',hint:'Lien de ton profil (https://open.spotify.com/user/…)',re:/^https:\/\/open\.spotify\.com\/(intl-[a-z]+\/)?user\/[^\s<>"']+$/},
+  discord:{name:'Discord',icon:'◉',color:'#7b83ff',open:'https://discord.com/channels/@me',help:'Ton nom d’utilisateur est sous ton avatar, en bas à gauche.',hint:'Ton nom d’utilisateur Discord',re:/^[A-Za-z0-9_.]{2,32}(#\d{4})?$/},
+  steam:{name:'Steam',icon:'♨',color:'#66c0f4',open:'https://steamcommunity.com/my/profile',help:'Connecte-toi : la page de ton profil s’ouvre, copie son adresse.',hint:'https://steamcommunity.com/id/ton-pseudo',re:/^https:\/\/steamcommunity\.com\/(id|profiles)\/[A-Za-z0-9_-]+\/?$/},
+  epic:{name:'Epic Games',icon:'✦',color:'#d5d9e8',open:'https://www.epicgames.com/account/personal',help:'Ton nom d’affichage est dans « Informations personnelles ».',hint:'Ton pseudo Epic',re:/^[^<>]{3,32}$/},
+  riot:{name:'Riot Games',icon:'⬡',color:'#ff5667',open:'https://account.riotgames.com/',help:'Ton Riot ID (Pseudo#TAG) est affiché sur la page de ton compte.',hint:'Pseudo#TAG',re:/^[^<>#]{3,16}#[^<>#\s]{3,5}$/},
+  roblox:{name:'Roblox',icon:'◇',color:'#ffb35c',open:'https://www.roblox.com/my/account',help:'Ton nom d’utilisateur est dans « Infos du compte ».',hint:'Ton nom d’utilisateur Roblox',re:/^[A-Za-z0-9_]{3,20}$/},
+  twitch:{name:'Twitch',icon:'▣',color:'#b58cff',open:'https://www.twitch.tv/settings/profile',help:'Le nom de ta chaîne est dans les paramètres de ton profil.',hint:'Nom de ta chaîne',re:/^[A-Za-z0-9_]{3,25}$/,url:v=>'https://www.twitch.tv/'+v},
+  tiktok:{name:'TikTok',icon:'♪',color:'#ff4f8b',open:'https://www.tiktok.com/setting',help:'Ton @pseudo apparaît sur ton profil TikTok.',hint:'@ton-pseudo',re:/^@[A-Za-z0-9._]{2,24}$/,url:v=>'https://www.tiktok.com/'+v},
+  youtube:{name:'YouTube',icon:'▶',color:'#ff6b6b',open:'https://www.youtube.com/account',help:'Ton @handle est sur la page de ta chaîne.',hint:'@ta-chaine',re:/^@[^\s<>/?#]{3,30}$/,url:v=>'https://www.youtube.com/'+encodeURI(v)}
 };
 // Les liens des amis viennent du serveur : on les revalide avant de les afficher.
 function linkChips(links){
@@ -239,7 +252,7 @@ async function saveLink(key,value){
 }
 function renderLinks(){
   const grid=$('#link-grid');
-  if(!grid.children.length)grid.innerHTML=Object.entries(SERVICES).map(([k,s])=>`<form class="link-card" data-service="${k}" style="--c:${s.color}"><div><i>${s.icon}</i><b>${s.name}</b><span></span></div><input name="v" maxlength="200" placeholder="${s.hint}" aria-label="${s.name}" autocomplete="off" spellcheck="false"><div><button class="btn-primary" type="submit">Lier</button><button class="outline-button" type="button" data-unlink="${k}">Retirer</button></div></form>`).join('');
+  if(!grid.children.length)grid.innerHTML=Object.entries(SERVICES).map(([k,s])=>`<form class="link-card" data-service="${k}" style="--c:${s.color}"><div><i>${s.icon}</i><b>${s.name}</b><span></span></div><small class="link-help">${s.help} <a href="${s.open}" target="_blank" rel="noopener noreferrer">Ouvrir ${s.name} ↗</a></small><input name="v" maxlength="200" placeholder="${s.hint}" aria-label="${s.name}" autocomplete="off" spellcheck="false"><div><button class="btn-primary" type="submit">Lier</button><button class="outline-button" type="button" data-unlink="${k}">Retirer</button>${k==='twitch'&&!api&&twitchId()?'<button class="outline-button" type="button" data-twitch-login>Connexion Twitch ↗</button>':''}</div></form>`).join('');
   for(const card of grid.children){
     const k=card.dataset.service,v=localLinks()[k]||'',input=card.querySelector('input');
     if(document.activeElement!==input&&input.dataset.saved!==v){input.value=v;input.dataset.saved=v;}
@@ -251,9 +264,10 @@ function renderLinks(){
 // Dans l'app Windows (fichier local), les liens e-mail renvoient vers le site public.
 const redirectUri=()=>api?'https://kash-os.pages.dev/':location.origin+'/';
 const randomString=n=>{const c='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';return [...crypto.getRandomValues(new Uint8Array(n))].map(x=>c[x%c.length]).join('');};
-const spotifyId=()=>String(state.settings.spotifyClientId||'').trim(),discordId=()=>String(state.settings.discordClientId||'').trim();
+const spotifyId=()=>String(state.settings.spotifyClientId||'').trim(),discordId=()=>String(state.settings.discordClientId||'').trim(),twitchId=()=>String(state.settings.twitchClientId||'').trim();
+function noSpotify(){toast('Spotify n’est pas encore activé sur ce site. Lie ton profil Spotify dans « Mes comptes liés ».',true);$('#link-grid').scrollIntoView({behavior:'smooth'});}
 async function spotifyLogin(){
-  if(!/^[a-f0-9]{32}$/i.test(spotifyId())){toast('Ajoute ton Spotify Client ID dans Paramètres.',true);setPage('settings');return;}
+  if(!/^[a-f0-9]{32}$/i.test(spotifyId())){noSpotify();return;}
   const verifier=randomString(64),st='sp_'+randomString(20);
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier));
   const challenge=btoa(String.fromCharCode(...new Uint8Array(hash))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -288,6 +302,12 @@ function renderSpotify(){
   $('#spotify-connect').textContent=d.connected?'Déconnecter Spotify':'Connecter Spotify ↗';
   paint($('#now-playing'),`<div class="album-placeholder">${d.image?`<img src="${escapeHtml(d.image)}" alt="">`:'♫'}</div><div class="track-text"><b>${escapeHtml(d.title||(d.error?'Lecture indisponible':'Aucun titre en cours'))}</b><small>${escapeHtml(d.error||(d.title?(d.artist||'Spotify')+(d.playing?' · En cours':' · En pause'):d.connected?'Lance un morceau sur Spotify':'Connecte Spotify pour commencer'))}</small></div><div class="sound-bars">${d.playing?'<i></i><i></i><i></i><i></i>':'♪'}</div>`);
 }
+function twitchLogin(){
+  if(!/^[a-z0-9]{20,40}$/i.test(twitchId())){toast('Twitch n’est pas activé : saisis ton nom de chaîne.',true);return;}
+  if(!state.session){toast('Connecte-toi d’abord à ton compte Kash OS.',true);setPage('friends');return;}
+  const st='tw_'+randomString(20);sessionStorage.setItem('kashos-oauth',JSON.stringify({state:st}));
+  location.assign('https://id.twitch.tv/oauth2/authorize?'+new URLSearchParams({client_id:twitchId(),redirect_uri:redirectUri(),response_type:'token',state:st}));
+}
 function discordLogin(){
   if(api){toast('Dans l’application, saisis ton pseudo Discord dans « Mes comptes liés ».');$('#link-grid').scrollIntoView({behavior:'smooth'});return;}
   if(!/^\d{17,20}$/.test(discordId())){toast('Ajoute ton Discord Client ID dans Paramètres, ou saisis ton pseudo ci-dessous.',true);setPage('settings');return;}
@@ -299,7 +319,7 @@ function discordLogin(){
 async function receiveCallbacks(){
   const query=new URLSearchParams(location.search),hash=new URLSearchParams(location.hash.slice(1));
   const st=query.get('state')||hash.get('state')||'';
-  const isOauth=/^(sp|dc)_/.test(st),isMail=!isOauth&&(hash.has('access_token')||hash.has('error_description'));
+  const isOauth=/^(sp|dc|tw)_/.test(st),isMail=!isOauth&&(hash.has('access_token')||hash.has('error_description'));
   if(!isOauth&&!isMail)return null;
   history.replaceState({},'',location.pathname);
   if(isMail){
@@ -311,6 +331,11 @@ async function receiveCallbacks(){
   if(saved?.state!==st)throw Error('Connexion expirée, recommence.');
   if(query.get('error')||hash.get('error'))throw Error('Autorisation refusée.');
   if(st.startsWith('sp_')){await spotifyToken({grant_type:'authorization_code',code:query.get('code'),redirect_uri:redirectUri(),code_verifier:saved.verifier});toast('Spotify connecté ✓');return {page:'integrations'};}
+  if(st.startsWith('tw_')){
+    const tr=await fetch('https://api.twitch.tv/helix/users',{headers:{Authorization:'Bearer '+hash.get('access_token'),'Client-Id':twitchId()}});
+    const tu=tr.ok?(await tr.json()).data?.[0]:null;if(!tu)throw Error('Twitch n’a pas confirmé ton compte.');
+    return {page:'integrations',twitch:tu.login};
+  }
   const r=await fetch('https://discord.com/api/users/@me',{headers:{Authorization:'Bearer '+hash.get('access_token')}});
   if(!r.ok)throw Error('Discord n’a pas confirmé ton compte.');
   const u=await r.json();return {page:'integrations',discord:u.username};
@@ -318,7 +343,7 @@ async function receiveCallbacks(){
 
 /* ---------- Événements ---------- */
 document.addEventListener('click',e=>{
-  const t=e.target.closest('[data-chat],[data-close],[data-accept],[data-reject],[data-unblock],[data-copy],[data-unlink]');if(!t)return;
+  const t=e.target.closest('[data-chat],[data-close],[data-accept],[data-reject],[data-unblock],[data-copy],[data-unlink],[data-twitch-login]');if(!t)return;
   const d=t.dataset;
   if(t.matches('#chat-messages'))return;
   if(d.chat)openChat(d.chat);
@@ -327,6 +352,7 @@ document.addEventListener('click',e=>{
   else if(d.reject)act(()=>rpc('kos_answer',{p_id:Number(d.reject),p_accept:false}),'Demande supprimée.');
   else if(d.unblock)act(()=>rpc('kos_unblock',{p_user:d.unblock}),'Joueur débloqué.');
   else if(d.copy)navigator.clipboard?.writeText(d.copy).then(()=>toast('Copié : '+d.copy)).catch(()=>toast('Copie impossible.',true));
+  else if(t.hasAttribute('data-twitch-login'))twitchLogin();
   else if(d.unlink){$(`.link-card[data-service="${d.unlink}"] input`).dataset.saved=null;saveLink(d.unlink,'').then(renderLinks);}
 });
 $('#link-grid').addEventListener('submit',async e=>{
@@ -362,8 +388,27 @@ $('#pref-sound').checked=social.prefs.sound;$('#pref-sound').onchange=e=>{social
 $('#pref-notify').checked=social.prefs.notify&&window.Notification?.permission==='granted';
 $('#pref-notify').onchange=async e=>{let ok=e.target.checked;if(ok)ok=!!window.Notification&&(await Notification.requestPermission())==='granted';if(e.target.checked&&!ok)toast('Notifications refusées par le navigateur.',true);e.target.checked=social.prefs.notify=ok;savePrefs();};
 $('#share-music').checked=social.prefs.share;$('#share-music').onchange=e=>{social.prefs.share=e.target.checked;savePrefs();refreshSpotify().then(sync);};
-$('#edit-profile').onclick=()=>{if(!social.me)return;$('#edit-nickname').value=social.me.nickname;$('#edit-bio').value=social.me.bio;$('#edit-overlay').classList.remove('hidden');};
-$('#edit-form').onsubmit=async e=>{e.preventDefault();if(await act(()=>rpc('kos_update_profile',{p_nickname:$('#edit-nickname').value.trim(),p_bio:$('#edit-bio').value.trim(),p_links:localLinks()}),'Profil mis à jour ✓'))$('#edit-overlay').classList.add('hidden');};
+let pendingAvatar;
+function paintPhotoPreview(){const src=pendingAvatar===undefined?social.av[social.me?.id]?.d:pendingAvatar;$('#edit-photo-preview').innerHTML=src?`<img src="${escapeHtml(src)}" alt="">`:escapeHtml((social.me?.nickname||'?').slice(0,2).toUpperCase());}
+async function resizeImage(file){
+  if(!/^image\//.test(file.type))throw Error('Choisis un fichier image.');
+  if(file.size>8e6)throw Error('Image trop lourde (8 Mo maximum).');
+  let bmp;try{bmp=await createImageBitmap(file);}catch{throw Error('Image illisible.');}
+  const S=128,c=document.createElement('canvas');c.width=c.height=S;const m=Math.min(bmp.width,bmp.height);
+  c.getContext('2d').drawImage(bmp,(bmp.width-m)/2,(bmp.height-m)/2,m,m,0,0,S,S);
+  for(const mime of ['image/webp','image/jpeg'])for(const q of [.85,.7,.55,.4]){const d=c.toDataURL(mime,q);if(d.startsWith('data:'+mime)&&d.length<35000)return d;}
+  throw Error('Image trop complexe, essaie-en une autre.');
+}
+$('#edit-photo-pick').onclick=()=>$('#edit-photo').click();
+$('#edit-photo').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{pendingAvatar=await resizeImage(f);paintPhotoPreview();}catch(err){toast(err.message,true);}};
+$('#edit-photo-remove').onclick=()=>{pendingAvatar=null;paintPhotoPreview();};
+$('#edit-profile').onclick=()=>{if(!social.me)return;pendingAvatar=undefined;paintPhotoPreview();$('#edit-nickname').value=social.me.nickname;$('#edit-bio').value=social.me.bio;$('#edit-overlay').classList.remove('hidden');};
+$('#edit-form').onsubmit=async e=>{e.preventDefault();
+  const ok=await act(async()=>{
+    if(pendingAvatar!==undefined){const v=await rpc('kos_set_avatar',{p_data:pendingAvatar});social.av[social.me.id]={v,d:pendingAvatar};store.set('kashos-avatars',social.av);pendingAvatar=undefined;}
+    await rpc('kos_update_profile',{p_nickname:$('#edit-nickname').value.trim(),p_bio:$('#edit-bio').value.trim(),p_links:localLinks()});
+  },'Profil mis à jour ✓');
+  if(ok)$('#edit-overlay').classList.add('hidden');};
 $$('[data-dismiss]').forEach(b=>b.onclick=()=>b.closest('.modal-overlay').classList.add('hidden'));
 const activeFriend=()=>social.friends.find(f=>f.id===social.active);
 $('#view-profile').onclick=()=>activeFriend()&&showProfile(activeFriend());
@@ -383,7 +428,7 @@ document.addEventListener('kashos:page',()=>{if(!state.session)$('#dock').classL
 window.addEventListener('storage',e=>{if(e.key!=='kashos-session-v2')return;const s=store.get(e.key);if(!s&&state.session)endSession();else if(s&&s.user?.id===state.session?.user?.id)state.session=s;});
 $('#spotify-connect').onclick=async()=>{
   try{
-    if(api){if(state.spotify?.connected)await api.spotifyDisconnect();else await api.spotifyConnect();await refreshSpotify();return;}
+    if(api){if(state.spotify?.connected)await api.spotifyDisconnect();else{if(!/^[a-f0-9]{32}$/i.test(spotifyId())){noSpotify();return;}await api.spotifyConnect(spotifyId());}await refreshSpotify();return;}
     if(store.get('kashos-spotify')){store.del('kashos-spotify');await refreshSpotify();toast('Spotify déconnecté.');}else await spotifyLogin();
   }catch(e){toast('Connexion impossible : '+e.message,true);}
 };
@@ -400,7 +445,7 @@ async function bootSocial(){
   renderSocial();renderLinks();refreshSpotify();
   if(back)setPage(back.page);
   if(state.session&&configured()){
-    try{await startSession();if(back?.discord){await saveLink('discord',back.discord);}renderLinks();}
+    try{await startSession();if(back?.discord){await saveLink('discord',back.discord);}if(back?.twitch){await saveLink('twitch',back.twitch);}renderLinks();}
     catch(e){social.error=e.message;renderSocial();schedule();}
   }
 }
