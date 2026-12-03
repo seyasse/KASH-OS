@@ -14,7 +14,9 @@ contextBridge.exposeInMainWorld('kashos', {
   getSettings: () => inv('settings:get'),
   updateSettings: v => inv('settings:set', v),
   listClips: () => inv('clips:list'),
-  beginClip: () => inv('clips:begin'),
+  beginClip: ext => inv('clips:begin', ext),
+  takeScreenshot: fmt => inv('shots:take', fmt),
+  openShotFolder: () => inv('shots:folder'),
   writeClipChunk: bytes => inv('clips:chunk', bytes),
   finishClip: () => inv('clips:finish'),
   cancelClip: () => inv('clips:cancel'),
@@ -24,5 +26,6 @@ contextBridge.exposeInMainWorld('kashos', {
   spotifyConnect: clientId => inv('spotify:connect', clientId),
   spotifyDisconnect: () => inv('spotify:disconnect'),
   onSpotifyChanged: cb => { ipcRenderer.on('spotify:changed', () => cb()); },
-  openExternal: s => inv('ext:open', s)
+  openExternal: s => inv('ext:open', s),
+  openSpotify: (type, id) => inv('ext:spotify', type, id)
 });

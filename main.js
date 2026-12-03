@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, dialog, session, desktopCapturer, safeStorage, globalShortcut, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, session, desktopCapturer, safeStorage, globalShortcut, nativeImage, screen } = require('electron');
 const path = require('path'), fs = require('fs'), http = require('http'), crypto = require('crypto');
 const { spawn } = require('child_process');
 const { scanAll } = require('./lib/scan');
@@ -119,6 +119,7 @@ function applyHotkey(accel) {
     });
   } catch { return false; }
 }
+const CLIPFMT = ['mp4', 'webm'], SHOTFMT = ['png', 'jpeg'];
 const FPS = [30, 60, 120, 144, 240], RES = [720, 1080, 1440], QUAL = ['standard', 'high', 'ultra'];
 on('settings:get', () => readJson('settings.json', {}));
 on('settings:set', v => {
@@ -128,6 +129,8 @@ on('settings:set', v => {
   if (RES.includes(Number(v.resolution))) s.resolution = Number(v.resolution);
   if (FPS.includes(Number(v.fps))) s.fps = Number(v.fps);
   const txt = (k, re) => { if (typeof v[k] === 'string' && (v[k] === '' || re.test(v[k].trim()))) s[k] = v[k].trim(); };
+  if (CLIPFMT.includes(v.clipFormat)) s.clipFormat = v.clipFormat;
+  if (SHOTFMT.includes(v.shotFormat)) s.shotFormat = v.shotFormat;
   if (HOTKEYS.includes(v.clipHotkey)) s.clipHotkey = v.clipHotkey;
   txt('spotifyClientId', /^[a-f0-9]{32}$/i); txt('discordClientId', /^\d{17,20}$/);
   txt('supabaseUrl', /^https:\/\/[^/\s]+\.supabase\.co$/i); txt('supabaseKey', /^[\w.-]{10,400}$/);
@@ -137,20 +140,21 @@ on('settings:set', v => {
 
 /* ---------- Clips ---------- */
 const clipsDir = () => path.join(app.getPath('videos'), 'Kash OS Clips');
-const clipName = id => { const n = path.basename(String(id)); if (!/^clip-[\w-]+\.webm$/.test(n)) throw new Error('Clip invalide.'); return n; };
+const clipName = id => { const n = path.basename(String(id)); if (!/^clip-[\w-]+\.(webm|mp4)$/.test(n)) throw new Error('Clip invalide.'); return n; };
 let clip = null;
 on('clips:list', () => {
   const meta = readJson('clips.json', {});
   let files = []; try { files = fs.readdirSync(clipsDir()); } catch {}
-  return files.filter(f => /^clip-[\w-]+\.webm$/.test(f)).map(f => {
+  return files.filter(f => /^clip-[\w-]+\.(webm|mp4)$/.test(f)).map(f => {
     const st = fs.statSync(path.join(clipsDir(), f));
     return { id: f, date: st.mtimeMs, size: st.size, seconds: meta[f] || 0 };
   }).sort((a, b) => b.date - a.date);
 });
-on('clips:begin', () => {
+on('clips:begin', ext => {
+  ext = ext === 'webm' ? 'webm' : 'mp4';
   if (clip) { try { clip.stream.destroy(); } catch {} }
   fs.mkdirSync(clipsDir(), { recursive: true });
-  const name = 'clip-' + new Date().toISOString().replace(/[:.]/g, '-') + '.webm', file = path.join(clipsDir(), name);
+  const name = 'clip-' + new Date().toISOString().replace(/[:.]/g, '-') + '.' + ext, file = path.join(clipsDir(), name);
   clip = { name, file, start: Date.now(), stream: fs.createWriteStream(file) };
   clip.stream.on('error', e => { if (clip) clip.error = e; });
 });
@@ -175,6 +179,27 @@ on('clips:cancel', () => {
 });
 on('clips:open', async id => shell.openPath(path.join(clipsDir(), clipName(id))));
 on('clips:folder', async () => { fs.mkdirSync(clipsDir(), { recursive: true }); const e = await shell.openPath(clipsDir()); if (e) throw new Error(e); });
+
+/* ---------- Captures d'écran (PNG ou JPEG uniquement) ---------- */
+const shotsDir = () => path.join(app.getPath('pictures'), 'Kash OS Captures');
+on('shots:take', async fmt => {
+  fmt = fmt === 'jpeg' ? 'jpeg' : 'png';
+  const d = screen.getPrimaryDisplay(), sf = d.scaleFactor || 1;
+  const wasVisible = win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
+  if (wasVisible) { win.minimize(); await new Promise(r => setTimeout(r, 450)); }
+  let img;
+  try {
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: Math.round(d.size.width * sf), height: Math.round(d.size.height * sf) } });
+    const src = sources.find(x => String(x.display_id) === String(d.id)) || sources[0];
+    if (!src || src.thumbnail.isEmpty()) throw new Error('Écran indisponible.');
+    img = src.thumbnail;
+  } finally { if (wasVisible && win && !win.isDestroyed()) { win.restore(); win.focus(); } }
+  fs.mkdirSync(shotsDir(), { recursive: true });
+  const name = 'capture-' + new Date().toISOString().replace(/[:.]/g, '-') + (fmt === 'jpeg' ? '.jpg' : '.png');
+  fs.writeFileSync(path.join(shotsDir(), name), fmt === 'jpeg' ? img.toJPEG(92) : img.toPNG());
+  return { name, format: fmt };
+});
+on('shots:folder', async () => { fs.mkdirSync(shotsDir(), { recursive: true }); const e = await shell.openPath(shotsDir()); if (e) throw new Error(e); });
 
 /* ---------- Spotify (OAuth PKCE, sans secret) ---------- */
 const SP_PORT = 48371, SP_REDIRECT = `http://127.0.0.1:${SP_PORT}/callback`;
@@ -238,6 +263,11 @@ on('spotify:current', async () => {
 });
 
 /* ---------- Liens externes ---------- */
+const SP_TYPES = ['playlist', 'album', 'track', 'artist', 'show', 'episode'];
+on('ext:spotify', async (type, id) => {
+  if (!SP_TYPES.includes(type) || !/^[A-Za-z0-9]{10,30}$/.test(String(id))) throw new Error('Lien Spotify invalide.');
+  return shell.openExternal(`spotify:${type}:${id}`).catch(() => shell.openExternal(`https://open.spotify.com/${type}/${id}`));
+});
 on('ext:open', async service => {
   if (service === 'spotify') return shell.openExternal('spotify:').catch(() => shell.openExternal('https://open.spotify.com/'));
   if (service === 'discordapp') return shell.openExternal('discord://');
@@ -262,6 +292,20 @@ function createWindow() {
   win.loadFile(INDEX);
 }
 
+/* ---------- Mise à jour automatique (GitHub Releases) ---------- */
+function setupUpdater() {
+  if (!app.isPackaged) return;
+  let au; try { au = require('electron-updater').autoUpdater; } catch { return; }
+  au.autoDownload = true; au.autoInstallOnAppQuit = true;
+  au.on('error', () => {});
+  au.on('update-downloaded', info => {
+    dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, { type: 'info', buttons: ['Redémarrer maintenant', 'Plus tard'], defaultId: 0, cancelId: 1, title: 'KASH OS', message: `La version ${info.version} est prête.`, detail: 'Redémarre KASH OS pour l’installer (sinon elle s’installera à la fermeture).' })
+      .then(r => { if (r.response === 0) au.quitAndInstall(); }).catch(() => {});
+  });
+  const check = () => au.checkForUpdates().catch(() => {});
+  setTimeout(check, 8000); setInterval(check, 4 * 3600 * 1000);
+}
+
 app.whenReady().then(() => {
   // Capture d'écran : écran principal + son du système, sans fenêtre de choix.
   session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
@@ -272,6 +316,7 @@ app.whenReady().then(() => {
   });
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'display-capture'));
   createWindow();
+  setupUpdater();
   const hk = readJson('settings.json', {}).clipHotkey;
   applyHotkey(hk === undefined ? 'F9' : hk);
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });

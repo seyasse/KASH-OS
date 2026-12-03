@@ -13,7 +13,7 @@ window.KASH_OS_CONFIG = {
 // Exemple d'assetUrl :
 // https://github.com/TON-PSEUDO/KASH-OS/releases/download/v0.8.0/KASH-OS-0.8.0-x64.exe
 window.KASH_OS_RELEASE = {
-  version: "0.10.0",
-  assetUrl: "https://github.com/seyasse/KASH-OS/releases/download/v0.10.0/KASH-OS-0.10.0-x64.exe",
+  version: "0.10.2",
+  assetUrl: "https://github.com/seyasse/KASH-OS/releases/download/v0.10.2/KASH-OS-0.10.2-x64.exe",
   releaseUrl: "https://github.com/seyasse/KASH-OS/releases"
 };
