@@ -25,7 +25,10 @@ contextBridge.exposeInMainWorld('kashos', {
   spotifyCurrent: () => inv('spotify:current'),
   spotifyConnect: clientId => inv('spotify:connect', clientId),
   spotifyDisconnect: () => inv('spotify:disconnect'),
+  onLibraryChanged: cb => { ipcRenderer.on('library:changed', () => cb()); },
   onSpotifyChanged: cb => { ipcRenderer.on('spotify:changed', () => cb()); },
   openExternal: s => inv('ext:open', s),
+  setMuted: m => inv('audio:mute', m),
+  openMixer: () => inv('audio:mixer'),
   openSpotify: (type, id) => inv('ext:spotify', type, id)
 });

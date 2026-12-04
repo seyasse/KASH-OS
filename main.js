@@ -37,12 +37,36 @@ const saveLib = () => writeJson('library.json', library);
 const steamUrl = (id, host) => `https://${host}.steamstatic.com/steam/apps/${id}/header.jpg`;
 const pub = g => ({
   id: g.id, name: g.name, source: g.source, lastPlayed: g.lastPlayed || null,
-  cover: g.customCover || g.cover || (g.kind === 'steam' && /^\d+$/.test(g.ref) ? steamUrl(g.ref, 'cdn.cloudflare') : null),
-  cover2: g.customCover ? null : g.cover2 || (g.kind === 'steam' && /^\d+$/.test(g.ref) ? steamUrl(g.ref, 'cdn.akamai') : null),
+  cover: g.customCover || g.cover || (g.kind === 'steam' && /^\d+$/.test(g.ref) ? steamUrl(g.ref, 'cdn.cloudflare') : null) || (g.webCover ? steamUrl(g.webCover, 'cdn.cloudflare') : null),
+  cover2: g.customCover ? null : g.cover2 || (g.kind === 'steam' && /^\d+$/.test(g.ref) ? steamUrl(g.ref, 'cdn.akamai') : null) || (g.webCover ? steamUrl(g.webCover, 'cdn.akamai') : null),
   icon: g.icon || null, custom: !!g.customCover
 });
 async function iconFor(exe) {
   try { if (!exe) return null; const img = await app.getFileIcon(exe, { size: 'large' }); return img.isEmpty() ? null : img.toDataURL(); } catch { return null; }
+}
+/* Pochettes trouvées sur internet : on cherche le jeu par son nom sur le store Steam (sans clé), correspondance exacte uniquement. */
+const normName = n => String(n).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[™®©]/g, '').replace(/[^a-z0-9]+/g, '');
+let enriching = false;
+async function steamLookup(name) {
+  const r = await fetch('https://store.steampowered.com/api/storesearch/?' + new URLSearchParams({ term: name, l: 'english', cc: 'FR' }), { signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error('http ' + r.status);
+  const d = await r.json(), want = normName(name);
+  const hit = (d.items || []).find(i => i && /^\d+$/.test(String(i.id)) && normName(i.name) === want);
+  return hit ? String(hit.id) : '';
+}
+async function enrichCovers() {
+  if (enriching) return; enriching = true;
+  try {
+    const week = 7 * 24 * 3600 * 1000, l = lib(); let changed = false;
+    for (const g of l.games.slice()) {
+      if (g.kind === 'steam' || g.customCover || g.cover || g.webCover) continue;
+      if (g.webTried && Date.now() - g.webTried < week) continue;
+      try { const id = await steamLookup(g.name); g.webTried = Date.now(); if (id) { g.webCover = id; changed = true; } }
+      catch { break; } // pas de réseau : on réessaiera au prochain scan
+      await new Promise(r => setTimeout(r, 250));
+    }
+    if (changed) { saveLib(); send('library:changed'); }
+  } finally { enriching = false; }
 }
 const byName = (a, b) => a.name.localeCompare(b.name, 'fr');
 
@@ -52,11 +76,12 @@ on('library:scan', async () => {
   const found = scanAll().filter(g => !hidden.has(g.id));
   for (const g of found) {
     const o = old.get(g.id);
-    g.lastPlayed = o?.lastPlayed || null; g.customCover = o?.customCover;
+    g.lastPlayed = o?.lastPlayed || null; g.customCover = o?.customCover; g.webCover = o?.webCover; g.webTried = o?.webTried;
     g.icon = g.kind !== 'steam' ? (await iconFor(g.iconExe)) || o?.icon || null : undefined;
   }
   l.games = [...found, ...l.games.filter(g => g.kind === 'manual')].sort(byName);
   saveLib();
+  enrichCovers();
   return l.games.map(pub);
 });
 on('library:add', async () => {
@@ -64,7 +89,7 @@ on('library:add', async () => {
   if (r.canceled || !r.filePaths[0]) return null;
   const exe = r.filePaths[0], id = 'manual-' + crypto.createHash('sha1').update(exe.toLowerCase()).digest('hex').slice(0, 12), l = lib();
   let g = l.games.find(x => x.id === id);
-  if (!g) { g = { id, name: path.basename(exe, path.extname(exe)), source: 'Autre', kind: 'manual', exe, lastPlayed: null, icon: await iconFor(exe) }; l.games.push(g); l.games.sort(byName); saveLib(); }
+  if (!g) { g = { id, name: path.basename(exe, path.extname(exe)), source: 'Autre', kind: 'manual', exe, lastPlayed: null, icon: await iconFor(exe) }; l.games.push(g); l.games.sort(byName); saveLib(); enrichCovers(); }
   return pub(g);
 });
 on('library:remove', id => {
@@ -154,7 +179,10 @@ on('clips:begin', ext => {
   ext = ext === 'webm' ? 'webm' : 'mp4';
   if (clip) { try { clip.stream.destroy(); } catch {} }
   fs.mkdirSync(clipsDir(), { recursive: true });
-  const name = 'clip-' + new Date().toISOString().replace(/[:.]/g, '-') + '.' + ext, file = path.join(clipsDir(), name);
+  const stamp = 'clip-' + new Date().toISOString().replace(/[:.]/g, '-');
+  let name = stamp + '.' + ext, n = 1;
+  while (fs.existsSync(path.join(clipsDir(), name))) name = `${stamp}-${n++}.${ext}`; // jamais d'écrasement
+  const file = path.join(clipsDir(), name);
   clip = { name, file, start: Date.now(), stream: fs.createWriteStream(file) };
   clip.stream.on('error', e => { if (clip) clip.error = e; });
 });
@@ -263,6 +291,8 @@ on('spotify:current', async () => {
 });
 
 /* ---------- Liens externes ---------- */
+on('audio:mute', m => { if (win && !win.isDestroyed()) win.webContents.setAudioMuted(!!m); return !!(win && !win.isDestroyed() && win.webContents.isAudioMuted()); });
+on('audio:mixer', async () => { try { await shell.openExternal('ms-settings:apps-volume'); } catch { await shell.openExternal('ms-settings:sound'); } });
 const SP_TYPES = ['playlist', 'album', 'track', 'artist', 'show', 'episode'];
 on('ext:spotify', async (type, id) => {
   if (!SP_TYPES.includes(type) || !/^[A-Za-z0-9]{10,30}$/.test(String(id))) throw new Error('Lien Spotify invalide.');
@@ -314,9 +344,15 @@ app.whenReady().then(() => {
       callback(request.audioRequested ? { video: sources[0], audio: 'loopback' } : { video: sources[0] });
     }).catch(() => callback({}));
   });
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'display-capture'));
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb, details) => {
+    if (permission === 'display-capture') return cb(true);
+    // Micro autorisé pour les appels vocaux (jamais la caméra).
+    if (permission === 'media') return cb(!!details && Array.isArray(details.mediaTypes) && details.mediaTypes.length > 0 && details.mediaTypes.every(t => t === 'audio'));
+    cb(false);
+  });
   createWindow();
   setupUpdater();
+  setTimeout(enrichCovers, 3000);
   const hk = readJson('settings.json', {}).clipHotkey;
   applyHotkey(hk === undefined ? 'F9' : hk);
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });

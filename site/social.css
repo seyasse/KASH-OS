@@ -74,3 +74,7 @@
 .sp-pick b{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px}.sp-pick small{color:#9aa1c2;font-size:11px}.sp-del{background:none;border:0;color:#9aa1c2;cursor:pointer;padding:8px}.sp-del:hover{color:#ff7a9c}
 .sp-empty{color:#9aa1c2;font-size:13px;padding:14px;border:1px dashed rgba(255,255,255,.15);border-radius:12px}.sp-actions{margin-top:10px}
 @media(max-width:800px){.sp-body{grid-template-columns:1fr}}
+
+.call-bar{position:fixed;right:18px;bottom:18px;z-index:9999;display:flex;align-items:center;gap:16px;padding:14px 16px;border-radius:16px;background:#1d1433f2;border:1px solid #7a5cc2;box-shadow:0 10px 40px #000a;color:#fff;backdrop-filter:blur(10px)}
+.call-who b{display:block}.call-who small{color:#b9c0e8}.call-btns{display:flex;gap:8px}.call-btns button{border:0;border-radius:10px;padding:9px 13px;cursor:pointer;font:inherit;color:#fff;background:#3a2d5c}
+.call-btns .call-accept{background:#1ed760;color:#06210f;font-weight:700}.call-btns .call-end{background:#e0345b}#call-friend:disabled{opacity:.45;cursor:not-allowed}
