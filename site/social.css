@@ -88,3 +88,5 @@
 .ed-grid{display:grid;grid-template-columns:1fr auto;gap:10px 14px;align-items:end}.ed-grid label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#b9c0e8}.ed-grid label b{color:#fff}
 .ed-check{display:flex;align-items:center;gap:6px;font-size:13px;color:#d8dcff}.ed-info{margin:0;color:#ffd7f0;font-weight:600}.ed-actions button:disabled{opacity:.5;cursor:not-allowed}
 #confirm-overlay{z-index:10001!important}
+
+.sp-vol{display:flex;align-items:center;gap:12px;margin-top:12px;padding:10px 14px;border-radius:14px;background:#ffffff0a;border:1px solid #ffffff1c}.sp-vol span{font-size:13px;color:#d8dcff;white-space:nowrap}.sp-vol input{flex:1;min-width:120px;accent-color:#1ed760}.sp-vol b{min-width:52px;text-align:right}

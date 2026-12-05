@@ -385,6 +385,40 @@ on('spotify:current', async () => {
 /* ---------- Liens externes ---------- */
 on('audio:mute', m => { if (win && !win.isDestroyed()) win.webContents.setAudioMuted(!!m); return !!(win && !win.isDestroyed() && win.webContents.isAudioMuted()); });
 on('audio:mixer', async () => { try { await shell.openExternal('ms-settings:apps-volume'); } catch { await shell.openExternal('ms-settings:sound'); } });
+/* ---------- Volume de l'application (Windows : volume de KASH OS dans le mélangeur, via l'API audio du système) ---------- */
+const VOL_SCRIPT = "$ErrorActionPreference = 'Stop'\r\n$src = @'\r\nusing System;\r\nusing System.Runtime.InteropServices;\r\n[Guid(\"A95664D2-9614-4F35-A746-DE8DB63617E6\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\r\ninterface IMMDeviceEnumerator { int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint); }\r\n[Guid(\"D666063F-1587-4E43-81F1-B948E807363F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\r\ninterface IMMDevice { int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface); }\r\n[Guid(\"77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\r\ninterface IAudioSessionManager2 { int GetAudioSessionControl(IntPtr a, int b, out IntPtr c); int GetSimpleAudioVolume(IntPtr a, int b, out IntPtr c); int GetSessionEnumerator(out IAudioSessionEnumerator e); }\r\n[Guid(\"E2F5BB11-0570-40CA-ACDD-3AA01277DEE8\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\r\ninterface IAudioSessionEnumerator { int GetCount(out int count); int GetSession(int index, out IAudioSessionControl2 session); }\r\n[Guid(\"BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\r\ninterface IAudioSessionControl2 {\r\n  int N1(); int N2(); int N3(); int N4(); int N5(); int N6(); int N7(); int N8(); int N9();\r\n  int GetSessionIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string id);\r\n  int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string id);\r\n  int GetProcessId(out uint pid);\r\n  int IsSystemSoundsSession();\r\n  int SetDuckingPreference(bool optOut);\r\n}\r\n[Guid(\"87CE5498-68D6-44E5-9215-6DA47EF883D8\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]\r\ninterface ISimpleAudioVolume { int SetMasterVolume(float level, ref Guid ctx); int GetMasterVolume(out float level); int SetMute(bool mute, ref Guid ctx); int GetMute(out bool mute); }\r\npublic static class KashVol {\r\n  public static int Set(int[] pids, float level) {\r\n    IMMDeviceEnumerator en = (IMMDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid(\"BCDE0395-E52F-467C-8E3D-C4579291692E\")));\r\n    IMMDevice dev; en.GetDefaultAudioEndpoint(0, 1, out dev);\r\n    object o; Guid iid = new Guid(\"77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F\");\r\n    dev.Activate(ref iid, 23, IntPtr.Zero, out o);\r\n    IAudioSessionManager2 mgr = (IAudioSessionManager2)o;\r\n    IAudioSessionEnumerator se; mgr.GetSessionEnumerator(out se);\r\n    int count; se.GetCount(out count); int hit = 0;\r\n    for (int i = 0; i < count; i++) {\r\n      IAudioSessionControl2 c; se.GetSession(i, out c);\r\n      uint pid; c.GetProcessId(out pid);\r\n      if (Array.IndexOf(pids, (int)pid) >= 0) { ISimpleAudioVolume v = (ISimpleAudioVolume)c; Guid g = Guid.Empty; v.SetMasterVolume(level, ref g); hit++; }\r\n    }\r\n    return hit;\r\n  }\r\n}\r\n'@\r\ntry { Add-Type -TypeDefinition $src } catch { [Console]::Out.WriteLine('ERR compile: ' + $_.Exception.Message.Replace(\"`r\",' ').Replace(\"`n\",' ')); exit 2 }\r\n[Console]::Out.WriteLine('READY')\r\nwhile ($true) {\r\n  $line = [Console]::In.ReadLine()\r\n  if ($line -eq $null) { break }\r\n  try { $parts = $line.Split('|'); $pids = [int[]]($parts[0].Split(',')); $lvl = [single]::Parse($parts[1], [Globalization.CultureInfo]::InvariantCulture); $n = [KashVol]::Set($pids, $lvl); [Console]::Out.WriteLine('OK ' + $n) } catch { [Console]::Out.WriteLine('ERR ' + $_.Exception.Message.Replace(\"`r\",' ').Replace(\"`n\",' ')) }\r\n}\r\n";
+let vol = null; // { child, queue:[{resolve,reject}], ready, buf }
+function volStart() {
+  const cmd = process.env.KASH_PS_CMD ? JSON.parse(process.env.KASH_PS_CMD) : null;
+  const dir = path.join(app.getPath('userData'), 'bin'); fs.mkdirSync(dir, { recursive: true });
+  const script = path.join(dir, 'kashvol.ps1'); fs.writeFileSync(script, '\ufeff' + VOL_SCRIPT);
+  const [exe, ...args] = cmd || ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script];
+  const v = { queue: [], ready: false, buf: '', child: spawn(exe, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }) };
+  const fail = msg => { const q = v.queue.splice(0); q.forEach(x => x.reject(new Error(msg))); if (vol === v) vol = null; try { v.child.kill(); } catch {} };
+  v.child.on('error', e => fail('PowerShell indisponible (' + e.message + ')'));
+  v.child.on('exit', () => fail('Le réglage du volume s’est arrêté.'));
+  v.child.stdout.on('data', d => {
+    v.buf += d.toString(); let i;
+    while ((i = v.buf.indexOf('\n')) >= 0) {
+      const line = v.buf.slice(0, i).trim(); v.buf = v.buf.slice(i + 1);
+      if (line === 'READY') { v.ready = true; continue; }
+      if (line.startsWith('ERR compile')) return fail('Composant audio Windows illisible : ' + line.slice(12));
+      const q = v.queue.shift(); if (!q) continue;
+      if (line.startsWith('OK')) q.resolve(Number(line.slice(3)) || 0); else q.reject(new Error(line.replace(/^ERR\s*/, '') || 'erreur'));
+    }
+  });
+  return v;
+}
+on('audio:volume', level => new Promise((resolve, reject) => {
+  const l = Math.min(1, Math.max(0, Number(level)));
+  if (!Number.isFinite(l)) return reject(new Error('Volume invalide.'));
+  if (process.platform !== 'win32' && !process.env.KASH_PS_CMD) return reject(new Error('Disponible seulement sous Windows.'));
+  if (!vol) { try { vol = volStart(); } catch (e) { return reject(e); } }
+  const pids = [...new Set([process.pid, ...app.getAppMetrics().map(m => m.pid)])].filter(Number.isInteger);
+  const v = vol;
+  v.queue.push({ resolve, reject });
+  v.child.stdin.write(pids.join(',') + '|' + l.toFixed(3) + '\n', e => { if (e) reject(e); });
+}).then(n => ({ ok: true, sessions: n })));
 const SP_TYPES = ['playlist', 'album', 'track', 'artist', 'show', 'episode'];
 on('ext:spotify', async (type, id) => {
   if (!SP_TYPES.includes(type) || !/^[A-Za-z0-9]{10,30}$/.test(String(id))) throw new Error('Lien Spotify invalide.');
@@ -453,5 +487,5 @@ app.whenReady().then(() => {
   applySavedHotkeys(readJson('settings.json', {}));
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
-app.on('will-quit', () => { globalShortcut.unregisterAll(); try { replayWipe(); } catch {} });
+app.on('will-quit', () => { try { vol?.child.kill(); } catch {} globalShortcut.unregisterAll(); try { replayWipe(); } catch {} });
 app.on('window-all-closed', () => app.quit());

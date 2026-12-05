@@ -9,6 +9,7 @@
 6. Ensuite seulement, envoie le ZIP du site sur Cloudflare.
 
 ## Nouveautés
+- Spotify : vrai curseur de volume (0 à 100 %) qui règle le volume de KASH OS dans Windows, en plus du bouton muet et du lien vers le mélangeur.
 - Montage intégré (bouton « Éditer » sur chaque clip) : découpe début/fin, format vertical 9:16 pour TikTok, sans son, export en MP4 (l'original est gardé), suppression. Le moteur de montage (ffmpeg) est embarqué dans l'installateur.
 - Replay à durée exacte (5 s à 20 min, durée personnalisée possible) : la fin du replay est découpée pile à la durée choisie.
 - Replay instantané (Studio clips) : 15 s, 30 s, 1 min ou 3 min max. L'app filme en continu ; la touche F7 (réglable) sauvegarde les derniers instants (durée réelle entre N et 2N secondes).

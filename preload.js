@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('kashos', {
   replayChunk: (i, bytes) => inv('replay:chunk', i, bytes),
   replaySave: (i, seconds, keep) => inv('replay:save', i, seconds, keep),
   replayClear: () => inv('replay:clear'),
+  setVolume: level => inv('audio:volume', level),
   setMuted: m => inv('audio:mute', m),
   openMixer: () => inv('audio:mixer'),
   openSpotify: (type, id) => inv('ext:spotify', type, id)
