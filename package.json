@@ -1,7 +1,7 @@
 {
   "name": "kash-os",
   "productName": "KASH OS",
-  "version": "0.11.2",
+  "version": "0.11.1",
   "description": "KASH OS — Game Hub",
   "main": "main.js",
   "author": "seyasse",
@@ -12,7 +12,8 @@
     "dist": "electron-builder --win --x64 --publish never"
   },
   "dependencies": {
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.3.9",
+    "ffmpeg-static": "^5.2.0"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -23,6 +24,7 @@
     "productName": "KASH OS",
     "files": ["main.js", "preload.js", "lib/**/*", "site/**/*", "build/icon.png"],
     "publish": { "provider": "github", "owner": "seyasse", "repo": "KASH-OS" },
+    "asarUnpack": ["node_modules/ffmpeg-static/**/*"],
     "directories": { "buildResources": "build" },
     "artifactName": "KASH-OS-${version}-x64.${ext}",
     "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "build/icon.png" },

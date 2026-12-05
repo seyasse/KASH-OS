@@ -78,3 +78,13 @@
 .call-bar{position:fixed;right:18px;bottom:18px;z-index:9999;display:flex;align-items:center;gap:16px;padding:14px 16px;border-radius:16px;background:#1d1433f2;border:1px solid #7a5cc2;box-shadow:0 10px 40px #000a;color:#fff;backdrop-filter:blur(10px)}
 .call-who b{display:block}.call-who small{color:#b9c0e8}.call-btns{display:flex;gap:8px}.call-btns button{border:0;border-radius:10px;padding:9px 13px;cursor:pointer;font:inherit;color:#fff;background:#3a2d5c}
 .call-btns .call-accept{background:#1ed760;color:#06210f;font-weight:700}.call-btns .call-end{background:#e0345b}#call-friend:disabled{opacity:.45;cursor:not-allowed}
+
+.replay-card{margin-top:14px;padding:16px;border-radius:16px;background:#ffffff0a;border:1px solid #ffffff1c}.replay-head{display:flex;justify-content:space-between;align-items:center}.replay-state{font-size:12px;color:#9aa1c2}.replay-state.on{color:#ff7a9c;font-weight:700}
+.replay-desc{font-size:13px;color:#b9c0e8;margin:8px 0}.replay-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.replay-row select{padding:10px 12px;border-radius:12px;border:1px solid #ffffff24;background:#0a0614a0;color:#fff;font:inherit}.replay-row button:disabled{opacity:.45;cursor:not-allowed}.replay-note{display:block;margin-top:10px;color:#9aa1c2;font-size:11px;line-height:1.4}
+
+.editor-backdrop{position:fixed;inset:0;z-index:9998;background:#05020bd0;display:grid;place-items:center;padding:16px}.editor{width:min(920px,100%);max-height:100%;overflow:auto;border-radius:20px;background:#17102a;border:1px solid #7a5cc2;padding:18px;display:flex;flex-direction:column;gap:12px;box-shadow:0 20px 80px #000c}
+.editor-head{display:flex;align-items:center;gap:12px}.editor-head b{font-size:18px}.editor-name{flex:1;color:#9aa1c2;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.editor-head button{background:none;border:0;color:#fff;font-size:20px;cursor:pointer}
+#ed-video{width:100%;max-height:46vh;background:#000;border-radius:14px}.ed-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.ed-row input[type=range]{flex:1;min-width:120px}
+.ed-grid{display:grid;grid-template-columns:1fr auto;gap:10px 14px;align-items:end}.ed-grid label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:#b9c0e8}.ed-grid label b{color:#fff}
+.ed-check{display:flex;align-items:center;gap:6px;font-size:13px;color:#d8dcff}.ed-info{margin:0;color:#ffd7f0;font-weight:600}.ed-actions button:disabled{opacity:.5;cursor:not-allowed}
+#confirm-overlay{z-index:10001!important}

@@ -1,7 +1,8 @@
 'use strict';
 const { app, BrowserWindow, ipcMain, shell, dialog, session, desktopCapturer, safeStorage, globalShortcut, nativeImage, screen } = require('electron');
 const path = require('path'), fs = require('fs'), http = require('http'), crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
+const { pathToFileURL } = require('url');
 const { scanAll } = require('./lib/scan');
 
 const INDEX = path.join(__dirname, 'site', 'index.html');
@@ -134,16 +135,24 @@ on('library:launch', async id => {
 
 /* ---------- Réglages ---------- */
 const HOTKEYS = ['F8', 'F9', 'F10', 'Ctrl+Shift+R', 'Ctrl+Alt+R', 'Alt+F9', 'none'];
-function applyHotkey(accel) {
+const REPLAY_HOTKEYS = ['F7', 'F6', 'Ctrl+Shift+S', 'Alt+F7', 'none'];
+const MAX_REPLAY = 1200; // 20 minutes
+function applyHotkeys(clipAccel, replayAccel) {
   globalShortcut.unregisterAll();
-  if (!accel || accel === 'none') return true;
-  try {
-    return globalShortcut.register(accel.replace(/^Ctrl/, 'CommandOrControl'), () => {
+  const reg = (accel, fn) => {
+    if (!accel || accel === 'none') return true;
+    try {
       // Le « true » simule un geste de l'utilisateur : nécessaire pour lancer la capture d'écran.
-      if (win && !win.isDestroyed()) win.webContents.executeJavaScript('window.__kashHotkey && window.__kashHotkey()', true).catch(() => {});
-    });
-  } catch { return false; }
+      return globalShortcut.register(accel.replace(/^Ctrl/, 'CommandOrControl'), () => {
+        if (win && !win.isDestroyed()) win.webContents.executeJavaScript(`window.${fn} && window.${fn}()`, true).catch(() => {});
+      });
+    } catch { return false; }
+  };
+  const a = reg(clipAccel, '__kashHotkey');
+  const b = replayAccel === clipAccel && clipAccel !== 'none' ? false : reg(replayAccel, '__kashReplaySave');
+  return a && b;
 }
+const applySavedHotkeys = s => applyHotkeys(s.clipHotkey === undefined ? 'F9' : s.clipHotkey, s.replayHotkey === undefined ? 'F7' : s.replayHotkey);
 const CLIPFMT = ['mp4', 'webm'], SHOTFMT = ['png', 'jpeg'];
 const FPS = [30, 60, 120, 144, 240], RES = [720, 1080, 1440], QUAL = ['standard', 'high', 'ultra'];
 on('settings:get', () => readJson('settings.json', {}));
@@ -157,15 +166,24 @@ on('settings:set', v => {
   if (CLIPFMT.includes(v.clipFormat)) s.clipFormat = v.clipFormat;
   if (SHOTFMT.includes(v.shotFormat)) s.shotFormat = v.shotFormat;
   if (HOTKEYS.includes(v.clipHotkey)) s.clipHotkey = v.clipHotkey;
+  if (REPLAY_HOTKEYS.includes(v.replayHotkey)) s.replayHotkey = v.replayHotkey;
+  if (Number.isInteger(Number(v.replaySeconds)) && v.replaySeconds !== '' && v.replaySeconds !== null && Number(v.replaySeconds) >= 0 && Number(v.replaySeconds) <= MAX_REPLAY && (Number(v.replaySeconds) === 0 || Number(v.replaySeconds) >= 5)) s.replaySeconds = Number(v.replaySeconds);
+  if (typeof v.replayOn === 'boolean') s.replayOn = v.replayOn;
   txt('spotifyClientId', /^[a-f0-9]{32}$/i); txt('discordClientId', /^\d{17,20}$/);
   txt('supabaseUrl', /^https:\/\/[^/\s]+\.supabase\.co$/i); txt('supabaseKey', /^[\w.-]{10,400}$/);
   writeJson('settings.json', s);
-  return { ...s, hotkeyOk: applyHotkey(s.clipHotkey === undefined ? 'F9' : s.clipHotkey) };
+  return { ...s, hotkeyOk: applySavedHotkeys(s) };
 });
 
 /* ---------- Clips ---------- */
 const clipsDir = () => path.join(app.getPath('videos'), 'Kash OS Clips');
 const clipName = id => { const n = path.basename(String(id)); if (!/^clip-[\w-]+\.(webm|mp4)$/.test(n)) throw new Error('Clip invalide.'); return n; };
+function newClipName(ext) {
+  const stamp = 'clip-' + new Date().toISOString().replace(/[:.]/g, '-');
+  let name = stamp + '.' + ext, n = 1;
+  while (fs.existsSync(path.join(clipsDir(), name))) name = `${stamp}-${n++}.${ext}`; // jamais d'écrasement
+  return name;
+}
 let clip = null;
 on('clips:list', () => {
   const meta = readJson('clips.json', {});
@@ -179,10 +197,7 @@ on('clips:begin', ext => {
   ext = ext === 'webm' ? 'webm' : 'mp4';
   if (clip) { try { clip.stream.destroy(); } catch {} }
   fs.mkdirSync(clipsDir(), { recursive: true });
-  const stamp = 'clip-' + new Date().toISOString().replace(/[:.]/g, '-');
-  let name = stamp + '.' + ext, n = 1;
-  while (fs.existsSync(path.join(clipsDir(), name))) name = `${stamp}-${n++}.${ext}`; // jamais d'écrasement
-  const file = path.join(clipsDir(), name);
+  const name = newClipName(ext), file = path.join(clipsDir(), name);
   clip = { name, file, start: Date.now(), stream: fs.createWriteStream(file) };
   clip.stream.on('error', e => { if (clip) clip.error = e; });
 });
@@ -207,6 +222,83 @@ on('clips:cancel', () => {
 });
 on('clips:open', async id => shell.openPath(path.join(clipsDir(), clipName(id))));
 on('clips:folder', async () => { fs.mkdirSync(clipsDir(), { recursive: true }); const e = await shell.openPath(clipsDir()); if (e) throw new Error(e); });
+
+/* ---------- Montage (ffmpeg embarqué) ---------- */
+function ffmpegBin() {
+  if (process.env.KASH_FFMPEG) return process.env.KASH_FFMPEG;
+  try { let p = require('ffmpeg-static'); if (p) { p = p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1'); if (fs.existsSync(p)) return p; } } catch {}
+  return null;
+}
+const runFfmpeg = args => new Promise((resolve, reject) => {
+  const bin = ffmpegBin();
+  if (!bin) return reject(new Error('Le moteur de montage n’est pas disponible dans cette installation.'));
+  execFile(bin, ['-hide_banner', '-loglevel', 'error', '-y', ...args], { timeout: 20 * 60 * 1000, windowsHide: true, maxBuffer: 1 << 20 },
+    (e, _o, err) => e ? reject(new Error('Montage impossible : ' + (String(err || e.message).trim().split('\n').pop() || 'erreur inconnue'))) : resolve());
+});
+const ENCODE = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p'];
+const VERTICAL = "crop='min(iw,ih*9/16)':ih,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920";
+on('clips:url', id => pathToFileURL(path.join(clipsDir(), clipName(id))).href);
+on('clips:delete', id => {
+  const name = clipName(id);
+  try { fs.unlinkSync(path.join(clipsDir(), name)); } catch {}
+  const meta = readJson('clips.json', {}); delete meta[name]; writeJson('clips.json', meta);
+});
+on('clips:trim', async (id, opts) => {
+  const name = clipName(id), inp = path.join(clipsDir(), name);
+  if (!fs.existsSync(inp)) throw new Error('Clip introuvable.');
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const start = Math.max(0, Number(o.start) || 0), end = Number(o.end), dur = end - start;
+  if (!Number.isFinite(end) || !(dur >= 0.3)) throw new Error('Choisis une portion d’au moins 0,3 seconde.');
+  const outName = newClipName('mp4'), out = path.join(clipsDir(), outName);
+  await runFfmpeg(['-ss', String(start), '-i', inp, '-t', String(dur), ...(o.vertical ? ['-vf', VERTICAL] : []), ...ENCODE, ...(o.mute ? ['-an'] : ['-c:a', 'aac', '-b:a', '160k']), '-movflags', '+faststart', '-f', 'mp4', out + '.part']);
+  fs.renameSync(out + '.part', out);
+  const secs = Math.max(1, Math.round(dur)), meta = readJson('clips.json', {}), st = fs.statSync(out);
+  meta[outName] = secs; writeJson('clips.json', meta);
+  return { id: outName, date: st.mtimeMs, size: st.size, seconds: secs };
+});
+
+/* ---------- Replay instantané : deux fichiers temporaires qui tournent, le plus ancien est copié dans les clips ---------- */
+const replayDir = () => path.join(app.getPath('temp'), 'kashos-replay');
+const rpFile = i => path.join(replayDir(), `replay-${i}.part`);
+const rp = [null, null], rpExt = ['mp4', 'mp4'];
+const rpSlot = i => (i === 1 ? 1 : 0);
+function replayCloseAll() { for (let i = 0; i < 2; i++) { try { rp[i]?.destroy(); } catch {} rp[i] = null; } }
+function replayWipe() { replayCloseAll(); try { fs.rmSync(replayDir(), { recursive: true, force: true }); } catch {} }
+on('replay:reset', (i, ext) => {
+  i = rpSlot(i); try { rp[i]?.destroy(); } catch {}
+  fs.mkdirSync(replayDir(), { recursive: true });
+  rpExt[i] = ext === 'webm' ? 'webm' : 'mp4';
+  rp[i] = fs.createWriteStream(rpFile(i));
+});
+on('replay:chunk', (i, bytes) => new Promise((resolve, reject) => {
+  const s = rp[rpSlot(i)];
+  if (!s) return reject(new Error('Replay arrêté.'));
+  s.write(Buffer.from(bytes), e => e ? reject(e) : resolve());
+}));
+on('replay:save', (i, seconds, keep) => new Promise((resolve, reject) => {
+  i = rpSlot(i); const s = rp[i]; rp[i] = null;
+  if (!s) return reject(new Error('Aucun replay à sauvegarder.'));
+  s.end(async () => {
+    try {
+      fs.mkdirSync(clipsDir(), { recursive: true });
+      const age = Number(seconds) || 0, want = Number(keep) || 0, meta = readJson('clips.json', {});
+      let name, dest, secs = Math.max(1, Math.round(age));
+      // Durée exacte : on ne garde que les N dernières secondes (si le moteur de montage est là).
+      if (want > 0 && age > want + 1 && ffmpegBin()) {
+        name = newClipName('mp4'); dest = path.join(clipsDir(), name);
+        try {
+          await runFfmpeg(['-ss', String(Math.max(0, age - want)), '-i', rpFile(i), ...ENCODE, '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-f', 'mp4', dest + '.part']);
+          fs.renameSync(dest + '.part', dest); secs = Math.round(want);
+        } catch { try { fs.unlinkSync(dest + '.part'); } catch {} name = null; }
+      }
+      if (!name) { name = newClipName(rpExt[i]); dest = path.join(clipsDir(), name); fs.copyFileSync(rpFile(i), dest); }
+      const st = fs.statSync(dest);
+      meta[name] = secs; writeJson('clips.json', meta);
+      resolve({ id: name, date: st.mtimeMs, size: st.size, seconds: secs });
+    } catch (e) { reject(e); }
+  });
+}));
+on('replay:clear', () => { replayWipe(); });
 
 /* ---------- Captures d'écran (PNG ou JPEG uniquement) ---------- */
 const shotsDir = () => path.join(app.getPath('pictures'), 'Kash OS Captures');
@@ -319,6 +411,10 @@ function createWindow() {
   const web = win.webContents;
   web.setWindowOpenHandler(({ url }) => { if (/^https:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   web.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) { e.preventDefault(); if (/^https:\/\//i.test(url)) shell.openExternal(url); } });
+  // Relance automatiquement le replay s'il était activé (le « true » simule un geste de l'utilisateur).
+  web.on('did-finish-load', () => setTimeout(() => {
+    if (win && !win.isDestroyed()) win.webContents.executeJavaScript('window.__kashReplayAuto && window.__kashReplayAuto()', true).catch(() => {});
+  }, 4000));
   win.loadFile(INDEX);
 }
 
@@ -352,10 +448,10 @@ app.whenReady().then(() => {
   });
   createWindow();
   setupUpdater();
+  replayWipe();
   setTimeout(enrichCovers, 3000);
-  const hk = readJson('settings.json', {}).clipHotkey;
-  applyHotkey(hk === undefined ? 'F9' : hk);
+  applySavedHotkeys(readJson('settings.json', {}));
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
-app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('will-quit', () => { globalShortcut.unregisterAll(); try { replayWipe(); } catch {} });
 app.on('window-all-closed', () => app.quit());

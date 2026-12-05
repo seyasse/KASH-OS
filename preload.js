@@ -28,6 +28,13 @@ contextBridge.exposeInMainWorld('kashos', {
   onLibraryChanged: cb => { ipcRenderer.on('library:changed', () => cb()); },
   onSpotifyChanged: cb => { ipcRenderer.on('spotify:changed', () => cb()); },
   openExternal: s => inv('ext:open', s),
+  clipUrl: id => inv('clips:url', id),
+  trimClip: (id, opts) => inv('clips:trim', id, opts),
+  deleteClip: id => inv('clips:delete', id),
+  replayReset: (i, ext) => inv('replay:reset', i, ext),
+  replayChunk: (i, bytes) => inv('replay:chunk', i, bytes),
+  replaySave: (i, seconds, keep) => inv('replay:save', i, seconds, keep),
+  replayClear: () => inv('replay:clear'),
   setMuted: m => inv('audio:mute', m),
   openMixer: () => inv('audio:mixer'),
   openSpotify: (type, id) => inv('ext:spotify', type, id)
