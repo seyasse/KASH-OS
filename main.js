@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, dialog, session, desktopCapturer, safeStorage, globalShortcut, nativeImage, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, session, desktopCapturer, safeStorage, globalShortcut, nativeImage, screen, Tray, Menu } = require('electron');
 const path = require('path'), fs = require('fs'), http = require('http'), crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { pathToFileURL } = require('url');
@@ -25,6 +25,50 @@ const on = (channel, fn) => ipcMain.handle(channel, (e, ...args) => {
 });
 
 /* ---------- Fenêtre ---------- */
+/* ---------- Mode flottant (petite fenêtre toujours visible) + icône dans la zone de notification ---------- */
+let floating = false, savedBounds = null, tray = null;
+function setFloating(on) {
+  if (!win || win.isDestroyed()) return false;
+  on = !!on;
+  if (on === floating) return floating;
+  if (on) {
+    savedBounds = { bounds: win.getBounds(), max: win.isMaximized() };
+    if (savedBounds.max) win.unmaximize();
+    const wa = screen.getDisplayMatching(win.getBounds()).workArea, w = Math.min(560, wa.width), h = Math.min(760, wa.height);
+    win.setMinimumSize(380, 420);
+    win.setBounds({ x: wa.x + wa.width - w - 12, y: wa.y + wa.height - h - 12, width: w, height: h });
+    win.setAlwaysOnTop(true, 'floating');
+  } else {
+    win.setAlwaysOnTop(false);
+    win.setMinimumSize(960, 620);
+    if (savedBounds) { win.setBounds(savedBounds.bounds); if (savedBounds.max) win.maximize(); }
+    savedBounds = null;
+  }
+  floating = on; send('win:float', on);
+  return floating;
+}
+let pinned = false;
+on('win:float', on => setFloating(on));
+on('win:pin', on => { pinned = !!on; if (win && !win.isDestroyed()) win.setAlwaysOnTop(floating || pinned, floating || pinned ? 'floating' : 'normal'); return pinned; });
+function toggleFromTray() {
+  if (!win || win.isDestroyed()) { createWindow(); return; }
+  if (win.isVisible() && win.isFocused()) win.hide(); else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+}
+function setupTray() {
+  if (tray) return;
+  try {
+    const img = nativeImage.createFromPath(path.join(__dirname, 'build', 'icon.png'));
+    tray = new Tray(img.isEmpty() ? img : img.resize({ width: 16, height: 16 }));
+    tray.setToolTip('KASH OS');
+    tray.on('click', toggleFromTray);
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Ouvrir / masquer KASH OS', click: toggleFromTray },
+      { label: 'Mode flottant', type: 'checkbox', checked: false, click: item => { if (!win || win.isDestroyed()) createWindow(); else { win.show(); setFloating(item.checked); } } },
+      { type: 'separator' },
+      { label: 'Quitter', click: () => app.quit() }
+    ]));
+  } catch { tray = null; }
+}
 on('win:control', action => {
   if (action === 'minimize') win.minimize();
   else if (action === 'maximize') win.isMaximized() ? win.unmaximize() : win.maximize();
@@ -441,7 +485,7 @@ function createWindow() {
   win.once('ready-to-show', () => win.show());
   win.on('maximize', () => send('win:max', true));
   win.on('unmaximize', () => send('win:max', false));
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => { win = null; floating = false; savedBounds = null; });
   const web = win.webContents;
   web.setWindowOpenHandler(({ url }) => { if (/^https:\/\//i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   web.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) { e.preventDefault(); if (/^https:\/\//i.test(url)) shell.openExternal(url); } });
@@ -482,10 +526,11 @@ app.whenReady().then(() => {
   });
   createWindow();
   setupUpdater();
+  setupTray();
   replayWipe();
   setTimeout(enrichCovers, 3000);
   applySavedHotkeys(readJson('settings.json', {}));
   app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) createWindow(); });
 });
-app.on('will-quit', () => { try { vol?.child.kill(); } catch {} globalShortcut.unregisterAll(); try { replayWipe(); } catch {} });
+app.on('will-quit', () => { try { tray?.destroy(); } catch {} try { vol?.child.kill(); } catch {} globalShortcut.unregisterAll(); try { replayWipe(); } catch {} });
 app.on('window-all-closed', () => app.quit());

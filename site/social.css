@@ -90,3 +90,35 @@
 #confirm-overlay{z-index:10001!important}
 
 .sp-vol{display:flex;align-items:center;gap:12px;margin-top:12px;padding:10px 14px;border-radius:14px;background:#ffffff0a;border:1px solid #ffffff1c}.sp-vol span{font-size:13px;color:#d8dcff;white-space:nowrap}.sp-vol input{flex:1;min-width:120px;accent-color:#1ed760}.sp-vol b{min-width:52px;text-align:right}
+
+/* ----- Taille des icônes ----- */
+.view-size{display:flex;align-items:center;gap:6px;padding:0 4px 0 10px;border-radius:12px;border:1px solid #ffffff1f;background:#ffffff08;height:38px}.view-size select{background:transparent;border:0;color:#fff;font:inherit;font-size:12px;padding:6px 4px;cursor:pointer}.view-size option{background:#15192c}
+#game-grid.view-xl{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+#game-grid.view-lg{grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:13px}
+#game-grid.view-md{grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+#game-grid.view-md .game-card{border-radius:13px}#game-grid.view-md .game-card-body{padding:10px}#game-grid.view-md .game-card-body b{font-size:13px}#game-grid.view-md .game-card-body small{font-size:10px}#game-grid.view-md .game-card-actions{margin-top:9px}#game-grid.view-md .play-button{height:30px}
+#game-grid.view-sm{grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:9px}
+#game-grid.view-sm .cover{aspect-ratio:1.1}#game-grid.view-sm .game-card{border-radius:11px}#game-grid.view-sm .game-card-body{padding:7px}#game-grid.view-sm .game-card-body b{font-size:11px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#game-grid.view-sm .game-card-body small,#game-grid.view-sm .cover-badge,#game-grid.view-sm .cover-art{display:none}#game-grid.view-sm .game-card-actions{margin-top:6px;gap:4px}#game-grid.view-sm .play-button{height:26px;font-size:10px}#game-grid.view-sm .card-more{display:none}
+#game-grid.view-list{grid-template-columns:1fr;gap:6px}
+#game-grid.view-list .game-card{display:flex;align-items:center;border-radius:12px}#game-grid.view-list .cover{width:84px;aspect-ratio:1.5;flex:none;border-radius:0}#game-grid.view-list .cover-badge,#game-grid.view-list .cover-art{display:none}
+#game-grid.view-list .game-card-body{flex:1;display:flex;align-items:center;gap:14px;padding:6px 12px;min-width:0}#game-grid.view-list .game-card-body b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}#game-grid.view-list .game-card-body small{width:210px;flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#game-grid.view-list .game-card-actions{margin:0;flex:none}#game-grid.view-list .play-button{width:96px;flex:none}
+/* ----- Mode flottant ----- */
+#pin-btn.on,#float-btn.on{color:#ff9ad5;background:#ffffff14}
+body.floating{--sidebar:64px}
+body.floating .sidebar{width:64px;padding:14px 8px;align-items:center;overflow:hidden}
+body.floating .brand{justify-content:center;margin-bottom:10px}body.floating .brand>div:last-child,body.floating .nav-label,body.floating .tip-card,body.floating .profile-text{display:none!important}
+body.floating .nav,body.floating .side-bottom{width:100%}body.floating .nav-item{width:100%;height:44px;padding:0;justify-content:center;gap:0}body.floating .nav-item>span:not(.nav-icon){display:none}
+body.floating .profile{justify-content:center;padding:6px}
+body.floating .hero,body.floating .web-status-guide,body.floating .stat-row,body.floating .greeting-row,body.floating .eyebrow,body.floating .library-footer,body.floating .topbar .breadcrumb,body.floating .section-heading p,body.floating .section-heading .eyebrow{display:none!important}
+body.floating .scroll-content{padding:14px 14px 10px}body.floating .section-heading{margin-bottom:10px;flex-wrap:wrap;gap:8px}body.floating .section-heading h2{font-size:20px}body.floating .lib-controls{gap:6px}body.floating .pill-tabs{display:none}body.floating #add-game{padding:0 10px}
+body.floating #game-grid.view-xl,body.floating #game-grid.view-lg{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+body.floating .topbar{padding:0 14px}body.floating .search-box{min-width:0}
+/* Le mode flottant garde la disposition « application » même dans une petite fenêtre (annule la mise en page mobile) */
+html:has(body.floating),body.floating,body.floating #app{height:100%!important;overflow:hidden!important}
+body.floating .app-frame{display:flex!important}body.floating .content-shell{min-height:0!important}
+body.floating .sidebar{display:flex!important;flex-direction:column;width:64px!important;border-right:1px solid #252941!important;border-bottom:0!important}
+body.floating .sidebar .nav{display:flex!important;flex-direction:column!important;overflow:visible!important;gap:4px}
+body.floating .sidebar .nav-item{width:100%!important;min-width:0!important;height:44px!important;padding:0!important;justify-content:center}
+body.floating .sidebar .profile{display:flex!important;justify-content:center}body.floating .sidebar .side-bottom{margin-top:auto!important}
+body.floating .win-controls{display:flex!important}body.floating .scroll-content{overflow:auto!important;padding:14px!important}
+body.floating .topbar{flex-wrap:nowrap!important;padding:0 12px!important;height:56px!important}body.floating .search-wrap{width:auto!important;flex:1;min-width:0}
