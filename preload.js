@@ -41,5 +41,7 @@ contextBridge.exposeInMainWorld('kashos', {
   setVolume: level => inv('audio:volume', level),
   setMuted: m => inv('audio:mute', m),
   openMixer: () => inv('audio:mixer'),
-  openSpotify: (type, id) => inv('ext:spotify', type, id)
+  openSpotify: (type, id) => inv('ext:spotify', type, id),
+  updCheck: () => inv('upd:check'), updState: () => inv('upd:state'), updLog: () => inv('upd:log'),
+  onUpdateStatus: cb => { ipcRenderer.on('upd:status', (_, s) => cb(s)); }
 });

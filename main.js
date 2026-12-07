@@ -92,11 +92,14 @@ async function iconFor(exe) {
 /* Pochettes trouvées sur internet : on cherche le jeu par son nom sur le store Steam (sans clé), correspondance exacte uniquement. */
 const normName = n => String(n).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[™®©]/g, '').replace(/[^a-z0-9]+/g, '');
 let enriching = false;
+const stripEd = n => normName(String(n).replace(/\b(remastered|definitive edition|enhanced edition|game of the year( edition)?|goty|complete edition|deluxe edition|standard edition|edition|the)\b/gi, ''));
 async function steamLookup(name) {
   const r = await fetch('https://store.steampowered.com/api/storesearch/?' + new URLSearchParams({ term: name, l: 'english', cc: 'FR' }), { signal: AbortSignal.timeout(8000) });
   if (!r.ok) throw new Error('http ' + r.status);
-  const d = await r.json(), want = normName(name);
-  const hit = (d.items || []).find(i => i && /^\d+$/.test(String(i.id)) && normName(i.name) === want);
+  const d = await r.json(), want = normName(name), wantS = stripEd(name);
+  const items = (d.items || []).filter(i => i && /^\d+$/.test(String(i.id)));
+  let hit = items.find(i => normName(i.name) === want) || items.find(i => stripEd(i.name) === wantS && wantS.length >= 4);
+  if (!hit && wantS.length >= 6) hit = items.find(i => { const n = stripEd(i.name); return n.startsWith(wantS) || wantS.startsWith(n) && n.length >= 6; });
   return hit ? String(hit.id) : '';
 }
 async function enrichCovers() {
@@ -105,8 +108,8 @@ async function enrichCovers() {
     const week = 7 * 24 * 3600 * 1000, l = lib(); let changed = false;
     for (const g of l.games.slice()) {
       if (g.kind === 'steam' || g.customCover || g.cover || g.webCover) continue;
-      if (g.webTried && Date.now() - g.webTried < week) continue;
-      try { const id = await steamLookup(g.name); g.webTried = Date.now(); if (id) { g.webCover = id; changed = true; } }
+      if (g.webTried && g.webV === 2 && Date.now() - g.webTried < week) continue;
+      try { const id = await steamLookup(g.name); g.webTried = Date.now(); g.webV = 2; if (id) { g.webCover = id; changed = true; } }
       catch { break; } // pas de réseau : on réessaiera au prochain scan
       await new Promise(r => setTimeout(r, 250));
     }
@@ -121,7 +124,7 @@ on('library:scan', async () => {
   const found = scanAll().filter(g => !hidden.has(g.id));
   for (const g of found) {
     const o = old.get(g.id);
-    g.lastPlayed = o?.lastPlayed || null; g.customCover = o?.customCover; g.webCover = o?.webCover; g.webTried = o?.webTried;
+    g.lastPlayed = o?.lastPlayed || null; g.customCover = o?.customCover; g.webCover = o?.webCover; g.webTried = o?.webTried; g.webV = o?.webV;
     g.icon = g.kind !== 'steam' ? (await iconFor(g.iconExe)) || o?.icon || null : undefined;
   }
   l.games = [...found, ...l.games.filter(g => g.kind === 'manual')].sort(byName);
@@ -175,7 +178,48 @@ on('library:launch', async id => {
     if (err) throw new Error(err);
   } else throw new Error('Type de jeu inconnu.');
   g.lastPlayed = Date.now(); saveLib();
+  if (readJson('settings.json', {}).closeLauncher === true && ['steam', 'epic', 'riot'].includes(g.kind)) watchLauncher(g.kind).catch(() => {});
 });
+
+
+/* ---------- Fermer le launcher quand le jeu se ferme (option) ---------- */
+const LAUNCHER_PROCS = {
+  steam: ['steam.exe', 'steamwebhelper.exe', 'steamservice.exe'],
+  epic: ['EpicGamesLauncher.exe', 'EpicWebHelper.exe', 'EOSOverlayRenderer-Win64-Shipping.exe'],
+  riot: ['RiotClientServices.exe', 'RiotClientUx.exe', 'RiotClientUxRender.exe', 'RiotClientCrashHandler.exe']
+};
+const WATCH_IGNORE = new Set(['steam', 'steamwebhelper', 'epicgameslauncher', 'epicwebhelper', 'riotclientservices', 'riotclientux', 'riotclientuxrender', 'explorer', 'applicationframehost', 'textinputhost', 'systemsettings', 'searchhost', 'startmenuexperiencehost', 'shellexperiencehost', 'msedge', 'chrome', 'firefox', 'cmd', 'conhost', 'powershell', 'electron', 'kash os', 'kashos', 'gamebar', 'gamebarftserver', 'epicgameslauncher', 'unrealcefsubprocess', 'crashreportclient', 'eosoverlayrenderer-win64-shipping']);
+function listWindowed() {
+  return new Promise(res => {
+    const cmd = process.env.KASH_LISTPROC ? JSON.parse(process.env.KASH_LISTPROC) : ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', 'Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { $_.ProcessName }'];
+    execFile(cmd[0], cmd.slice(1), { timeout: 15000, windowsHide: true, maxBuffer: 1 << 20 }, (err, out) => res(err ? null : String(out).split(/\r?\n/).map(x => x.trim().toLowerCase()).filter(Boolean)));
+  });
+}
+function killImage(name) { execFile(process.env.KASH_TASKKILL || 'taskkill', ['/F', '/IM', name], { windowsHide: true }, () => {}); }
+let launcherWatch = null;
+async function watchLauncher(kind, opts = {}) {
+  const procs = LAUNCHER_PROCS[kind]; if (!procs) return;
+  if (launcherWatch) launcherWatch.cancel = true;
+  const me = launcherWatch = { cancel: false };
+  const tick = opts.tick || 4000, findFor = opts.findFor || 5 * 60 * 1000, goneNeeded = opts.goneNeeded || 2;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const before = new Set((await listWindowed()) || []);
+  const t0 = Date.now(); let game = null, gone = 0;
+  while (!me.cancel) {
+    await sleep(tick);
+    const now = await listWindowed(); if (!now) continue;
+    if (!game) {
+      const fresh = now.filter(n => !before.has(n) && !WATCH_IGNORE.has(n));
+      if (fresh.length) game = new Set(fresh);
+      else if (Date.now() - t0 > findFor) break;
+      continue;
+    }
+    const alive = now.some(n => game.has(n));
+    gone = alive ? 0 : gone + 1;
+    if (gone >= goneNeeded) { procs.forEach(killImage); break; }
+  }
+  if (launcherWatch === me) launcherWatch = null;
+}
 
 /* ---------- Réglages ---------- */
 const HOTKEYS = ['F8', 'F9', 'F10', 'Ctrl+Shift+R', 'Ctrl+Alt+R', 'Alt+F9', 'none'];
@@ -213,6 +257,7 @@ on('settings:set', v => {
   if (REPLAY_HOTKEYS.includes(v.replayHotkey)) s.replayHotkey = v.replayHotkey;
   if (Number.isInteger(Number(v.replaySeconds)) && v.replaySeconds !== '' && v.replaySeconds !== null && Number(v.replaySeconds) >= 0 && Number(v.replaySeconds) <= MAX_REPLAY && (Number(v.replaySeconds) === 0 || Number(v.replaySeconds) >= 5)) s.replaySeconds = Number(v.replaySeconds);
   if (typeof v.replayOn === 'boolean') s.replayOn = v.replayOn;
+  if (typeof v.closeLauncher === 'boolean') s.closeLauncher = v.closeLauncher;
   txt('spotifyClientId', /^[a-f0-9]{32}$/i); txt('discordClientId', /^\d{17,20}$/);
   txt('supabaseUrl', /^https:\/\/[^/\s]+\.supabase\.co$/i); txt('supabaseKey', /^[\w.-]{10,400}$/);
   writeJson('settings.json', s);
@@ -497,18 +542,41 @@ function createWindow() {
 }
 
 /* ---------- Mise à jour automatique (GitHub Releases) ---------- */
+const appVer = () => { try { return app.getVersion(); } catch { return ''; } };
+let updState = { state: 'idle', msg: 'Pas encore vérifié.', version: '' };
+let updAu = null;
+function updLog(line) { try { fs.appendFileSync(path.join(app.getPath('userData'), 'updater.log'), new Date().toISOString() + ' ' + line + '\n'); } catch {} }
+function updSet(state, msg) {
+  updState = { state, msg, version: appVer() }; updLog(state + ' — ' + msg);
+  try { if (win && !win.isDestroyed()) win.webContents.send('upd:status', updState); } catch {}
+}
+function updCheck(manual) {
+  if (!app.isPackaged) { updSet('dev', 'Mises à jour désactivées en mode développement.'); return; }
+  if (!updAu) { updSet('error', 'Module de mise à jour introuvable.'); return; }
+  if (updState.state === 'checking' || updState.state === 'downloading') return;
+  updSet('checking', 'Recherche de mises à jour…');
+  updAu.checkForUpdates().catch(e => updSet('error', 'Échec : ' + String((e && e.message) || e).split('\n')[0].slice(0, 200)));
+}
 function setupUpdater() {
   if (!app.isPackaged) return;
-  let au; try { au = require('electron-updater').autoUpdater; } catch { return; }
+  try { updAu = require('electron-updater').autoUpdater; } catch (e) { updSet('error', 'electron-updater manquant : ' + e.message); return; }
+  const au = updAu;
   au.autoDownload = true; au.autoInstallOnAppQuit = true;
-  au.on('error', () => {});
+  au.logger = { info: m => updLog('info ' + m), warn: m => updLog('warn ' + m), error: m => updLog('error ' + m), debug() {} };
+  au.on('error', e => updSet('error', 'Échec : ' + String((e && e.message) || e).split('\n')[0].slice(0, 200)));
+  au.on('update-not-available', () => updSet('uptodate', 'KASH OS est à jour (v' + appVer() + ').'));
+  au.on('update-available', i => updSet('downloading', 'Version ' + i.version + ' trouvée, téléchargement…'));
+  au.on('download-progress', p => { updState = { state: 'downloading', msg: 'Téléchargement… ' + Math.round(p.percent) + ' %', version: appVer() }; try { if (win && !win.isDestroyed()) win.webContents.send('upd:status', updState); } catch {} });
   au.on('update-downloaded', info => {
+    updSet('ready', 'La version ' + info.version + ' est prête (installation au redémarrage).');
     dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, { type: 'info', buttons: ['Redémarrer maintenant', 'Plus tard'], defaultId: 0, cancelId: 1, title: 'KASH OS', message: `La version ${info.version} est prête.`, detail: 'Redémarre KASH OS pour l’installer (sinon elle s’installera à la fermeture).' })
       .then(r => { if (r.response === 0) au.quitAndInstall(); }).catch(() => {});
   });
-  const check = () => au.checkForUpdates().catch(() => {});
-  setTimeout(check, 8000); setInterval(check, 4 * 3600 * 1000);
+  setTimeout(() => updCheck(false), 8000); setInterval(() => updCheck(false), 4 * 3600 * 1000);
 }
+on('upd:check', () => { updCheck(true); return updState; });
+on('upd:state', () => ({ ...updState, version: appVer() }));
+on('upd:log', () => { try { shell.showItemInFolder(path.join(app.getPath('userData'), 'updater.log')); } catch {} return true; });
 
 app.whenReady().then(() => {
   // Capture d'écran : écran principal + son du système, sans fenêtre de choix.

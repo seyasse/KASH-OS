@@ -122,3 +122,11 @@ body.floating .sidebar .nav-item{width:100%!important;min-width:0!important;heig
 body.floating .sidebar .profile{display:flex!important;justify-content:center}body.floating .sidebar .side-bottom{margin-top:auto!important}
 body.floating .win-controls{display:flex!important}body.floating .scroll-content{overflow:auto!important;padding:14px!important}
 body.floating .topbar{flex-wrap:nowrap!important;padding:0 12px!important;height:56px!important}body.floating .search-wrap{width:auto!important;flex:1;min-width:0}
+
+.ctx-menu{position:fixed;z-index:10002;min-width:190px;padding:6px;border-radius:12px;background:var(--panel2,#14192e);border:1px solid var(--line,#292d46);box-shadow:0 12px 32px #0009}
+.ctx-menu button{display:block;width:100%;text-align:left;padding:9px 12px;border:0;border-radius:8px;background:transparent;color:var(--text,#f6f6ff);font:inherit;cursor:pointer}
+.ctx-menu button:hover{background:#ffffff14}
+.fav-star{position:absolute;top:8px;right:8px;z-index:3;color:#ffd35a;font-size:18px;text-shadow:0 1px 6px #000a}
+.game-card.is-fav{box-shadow:0 0 0 1px #ffd35a55}
+
+.in-app .hero,.in-app .web-status-guide,.in-app .nav-item[data-page="download"]{display:none!important}
